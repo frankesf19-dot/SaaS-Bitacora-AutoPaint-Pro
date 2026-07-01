@@ -6,269 +6,812 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react"
 import {
   type CorporateBranchFilter,
   type UserRole,
-  isUserRole,
-  LEGACY_DEMO_ROLE_MAP,
   ROLE_DISTRIBUIDOR,
 } from "@/lib/session-types"
-import {
-  BRANCH_GDL,
-  MOCK_BRANCHES,
-  MOCK_OPERATORS,
-  readDemoBranches,
-  readGerentesDemo,
-  seedInventoryForBranch,
-  seedWasteLogsDemo,
-  seedWorkOrdersForBranch,
-  type MockBranch,
-  writeDemoBranches,
-  writeGerentesDemo,
-  type DemoGerente,
-} from "@/lib/multi-site-mock"
 import { useTranslation } from "@/components/language-context"
-import { migrateLegacyStorageToBranch, ensureBranchStoresSeeded } from "@/lib/branch-storage-bootstrap"
-import { inventoryStorageKey, writeInventoryForBranch } from "@/lib/inventory-store"
-import { workOrdersStorageKey, writeWasteLogsForBranch, writeWorkOrdersForBranch } from "@/lib/work-orders-store"
+import {
+  fetchGerentes,
+  fetchTeamMembers,
+  fetchWorkshops,
+  updateWorkshop,
+  deleteWorkshop,
+  type Workshop,
+  type OrgGerente,
+  type OrgTeamMember,
+} from "@/lib/workshops-store"
+import {
+  fetchAuthProfile,
+  getVerifiedSession,
+  type ProfileFetchResult,
+  signOut as supabaseSignOut,
+  type AuthProfile,
+} from "@/lib/app-auth"
+import { clearSupabaseAuthStorage } from "@/lib/clear-auth-storage"
+import {
+  readSessionProfileCache,
+  writeSessionProfileCache,
+  type SessionProfileCache,
+} from "@/lib/session-profile-cache"
+import { loginUrlWithMessage, PROFILE_LOAD_ERROR_MESSAGE } from "@/lib/session-login-message"
+import { createTeamMember as createTeamMemberAction } from "@/app/actions/create-team-member"
+import { updateTeamMember as updateTeamMemberAction } from "@/app/actions/update-team-member"
+import { deactivateTeamMember as deactivateTeamMemberAction } from "@/app/actions/deactivate-team-member"
+import { ROLE_BADGE_STYLES } from "@/lib/role-badges"
+import { getOrganizationBrandingAction } from "@/app/actions/branding"
+import { listOrganizationTeamMembersAction } from "@/app/actions/team-members"
+import { updateDisplayNameAction } from "@/app/actions/update-profile"
+import { createWorkshopAction } from "@/app/actions/workshops"
+import {
+  readOrganizationBrandingCache,
+  writeOrganizationBrandingCache,
+  clearOrganizationBrandingCache,
+} from "@/lib/organization-branding-cache"
+import { clearPendingBranding } from "@/lib/pending-branding"
+import { applyBrandTheme, resetBrandTheme } from "@/lib/brand-color"
+import { BrandingTheme } from "@/components/branding-theme"
+import { DocumentTitle } from "@/components/document-title"
+import { DynamicFavicon } from "@/components/dynamic-favicon"
+import type { CreatableTeamRole } from "@/lib/team-member-roles"
+import type { Session } from "@supabase/supabase-js"
+import { getSupabaseClient, isSupabaseConfigured, SUPABASE_CONFIG_ERROR } from "@/lib/supabase"
+import { safeNavigate } from "@/lib/safe-navigate"
+import { AppLoading } from "@/components/app-loading"
+import { ProfileMissingScreen } from "@/components/profile-missing-screen"
 
-const DEMO_ROLE_KEY = "autopaint:demo-role:v2"
-const DEMO_ROLE_KEY_LEGACY = "autopaint:demo-role:v1"
-const DEMO_FILTER_KEY = "autopaint:demo-master-filter:v1"
+/** Solo cuenta el tiempo de fetch de perfil (no la verificación de sesión previa). */
+const PROFILE_FETCH_FAILSAFE_MS = 12_000
+const PROFILE_ATTEMPT_MS = 5_000
+const PROFILE_MAX_ATTEMPTS = 1
+const ORG_LOAD_TIMEOUT_MS = 10_000
 
-const ROLE_BADGE: Record<
-  UserRole,
-  { label: string; shortLabel: string; className: string }
-> = {
-  DISTRIBUIDOR: {
-    label: "Distribuidor · Control total",
-    shortLabel: "DIST",
-    className: "bg-indigo-600/15 text-indigo-800 dark:text-indigo-200 border-indigo-500/35",
-  },
-  GERENTE: {
-    label: "Gerente · Taller y supervisión",
-    shortLabel: "GTE",
-    className: "bg-sky-600/15 text-sky-800 dark:text-sky-200 border-sky-500/40",
-  },
-  ADMINISTRADOR: {
-    label: "Administrador · Inventario / almacén",
-    shortLabel: "ADM",
-    className: "bg-amber-500/15 text-amber-900 dark:text-amber-200 border-amber-500/45",
-  },
-  BITACORISTA: {
-    label: "Bitacorista · Captura en piso",
-    shortLabel: "BIT",
-    className: "bg-emerald-600/15 text-emerald-900 dark:text-emerald-200 border-emerald-500/40",
-  },
+const FILTER_KEY = "autopaint:corporate-filter:v1"
+
+export type SessionOrganizationBranding = {
+  custom_name: string | null
+  primary_color: string | null
+  logo_url: string | null
+  /** true cuando ya se hidrató caché o se leyó organizations desde Supabase */
+  ready: boolean
 }
 
-export interface DemoSession {
+export interface AppSession {
+  /** true mientras se resuelve Auth + perfil. */
+  loading: boolean
+  /** Texto de depuración bajo el spinner. */
+  loadingPhase: string
+  /** Auth válida pero sin fila en profiles. */
+  profileMissing: boolean
+  isAuthenticated: boolean
+  organizationId: string
+  userId: string
+  /** Rol real desde public.profiles (Supabase Auth). */
   role: UserRole
-  setRole: (role: UserRole) => void
-  roleBadge: (typeof ROLE_BADGE)[UserRole]
+  roleBadge: { label: string; shortLabel: string; className: string }
   corporateBranchFilter: CorporateBranchFilter
   setCorporateBranchFilter: (f: CorporateBranchFilter) => void
-  /** Sede de la persona en sesión (etiqueta/perfil) */
-  personaHomeBranchId: string
-  /** null = distribuidor en vista global sin sede operativa seleccionada */
+  personaHomeBranchId: string | null
   operationalBranchId: string | null
   displayBranchName: string
   displayName: string
+  email: string
   initials: string
   operatorId: string | null
-  branches: MockBranch[]
-  gerentes: DemoGerente[]
-  addGerente: (g: Omit<DemoGerente, "id">) => void
-  addBranch: (b: { name: string; cityLabel: string }) => { ok: boolean; extraCost: boolean; reason?: string }
+  branches: Workshop[]
+  gerentes: OrgGerente[]
+  teamMembers: OrgTeamMember[]
+  organization: SessionOrganizationBranding
+  patchOrganizationBranding: (patch: {
+    custom_name?: string | null
+    primary_color?: string | null
+    logo_url?: string | null
+  }) => void
+  refreshBranches: () => Promise<void>
+  refreshTeamMembers: () => Promise<void>
+  refreshOrganizationBranding: () => Promise<void>
+  refreshSession: () => Promise<void>
+  updateDisplayName: (name: string) => Promise<{ ok: boolean; error?: string }>
+  signOut: () => Promise<void>
+  addTeamMember: (input: {
+    displayName: string
+    email: string
+    pin: string
+    role: CreatableTeamRole
+    branchId: string
+  }) => Promise<{ ok: boolean; reason?: string }>
+  addBranch: (b: { name: string; cityLabel: string }) => Promise<{ ok: boolean; extraCost: boolean; reason?: string }>
   updateBranch: (
     id: string,
     patch: { name: string; cityLabel: string }
-  ) => { ok: boolean; reason?: string }
-  removeBranch: (id: string) => { ok: boolean; reason?: string }
+  ) => Promise<{ ok: boolean; reason?: string }>
+  removeBranch: (id: string) => Promise<{ ok: boolean; reason?: string }>
   updateGerente: (
     id: string,
-    patch: { name?: string; email?: string; branchId?: string }
-  ) => { ok: boolean; reason?: string }
-  removeGerente: (id: string) => void
+    patch: { name?: string; email?: string; branchId?: string; role?: CreatableTeamRole }
+  ) => Promise<{ ok: boolean; reason?: string }>
+  deactivateTeamMember: (id: string) => Promise<{ ok: boolean; reason?: string }>
 }
 
-const SessionCtx = createContext<DemoSession | null>(null)
-
-function profileForRole(role: UserRole): {
-  name: string
-  initials: string
-  branchId: string
-  operatorId: string | null
-} {
-  switch (role) {
-    case ROLE_DISTRIBUIDOR:
-      return {
-        name: "María Cortés",
-        initials: "MC",
-        branchId: BRANCH_GDL,
-        operatorId: null,
-      }
-    case "GERENTE":
-      return {
-        name: "Patricia Núñez",
-        initials: "PN",
-        branchId: BRANCH_GDL,
-        operatorId: null,
-      }
-    case "ADMINISTRADOR":
-      return {
-        name: "Roberto Almazán",
-        initials: "RA",
-        branchId: BRANCH_GDL,
-        operatorId: null,
-      }
-    case "BITACORISTA": {
-      const op = MOCK_OPERATORS.find((o) => o.id === "op-carlos")!
-      return {
-        name: op.displayName,
-        initials: op.displayName
-          .split(" ")
-          .map((x) => x[0])
-          .join("")
-          .slice(0, 2),
-        branchId: op.branchId,
-        operatorId: op.id,
-      }
-    }
-  }
-}
+const SessionCtx = createContext<AppSession | null>(null)
 
 const ROLE_BADGE_KEYS: Record<UserRole, string> = {
   DISTRIBUIDOR: "roles.badgeDistributor",
   GERENTE: "roles.badgeManager",
   ADMINISTRADOR: "roles.badgeAdministrator",
   BITACORISTA: "roles.badgeLogkeeper",
+  PINTOR: "roles.badgePainter",
+}
+
+import { resolveSessionInitials } from "@/lib/session-initials"
+
+function isProfileDefinitelyMissing(
+  result: Extract<ProfileFetchResult, { ok: false }>
+): boolean {
+  return result.kind === "not_found" || result.kind === "inactive"
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
-  const [role, setRoleState] = useState<UserRole>(ROLE_DISTRIBUIDOR)
+  const [loading, setLoading] = useState(true)
+  const [loadingPhase, setLoadingPhase] = useState("Iniciando…")
+  const [profileMissing, setProfileMissing] = useState(false)
+  const [authSession, setAuthSession] = useState<Session | null>(null)
+  const [organizationId, setOrganizationId] = useState("")
+  const [userId, setUserId] = useState("")
+  const [role, setRole] = useState<UserRole>(ROLE_DISTRIBUIDOR)
+  const [displayName, setDisplayName] = useState("")
+  const [userEmail, setUserEmail] = useState("")
+  const [workshopId, setWorkshopId] = useState<string | null>(null)
   const [corporateBranchFilter, setCorporateFilterState] = useState<CorporateBranchFilter>("global")
-  const [branches, setBranches] = useState<MockBranch[]>(() => readDemoBranches())
-  const [gerentes, setGerentes] = useState<DemoGerente[]>(() => readGerentesDemo())
-  const [hydrated, setHydrated] = useState(false)
+  const [branches, setBranches] = useState<Workshop[]>([])
+  const [gerentes, setGerentes] = useState<OrgGerente[]>([])
+  const [teamMembers, setTeamMembers] = useState<OrgTeamMember[]>([])
+  const [organizationLogoUrl, setOrganizationLogoUrl] = useState<string | null>(null)
+  const [organizationCustomName, setOrganizationCustomName] = useState<string | null>(null)
+  const [organizationPrimaryColor, setOrganizationPrimaryColor] = useState<string | null>(null)
+  const [organizationBrandingReady, setOrganizationBrandingReady] = useState(false)
+  const hydrateSeqRef = useRef(0)
+  const activeUserIdRef = useRef("")
+  const organizationIdRef = useRef("")
+  const failsafeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const profileResolvePendingRef = useRef(false)
+  const bootstrapDoneRef = useRef(false)
+
+  const clearFailsafe = useCallback(() => {
+    if (failsafeTimerRef.current) {
+      clearTimeout(failsafeTimerRef.current)
+      failsafeTimerRef.current = null
+    }
+  }, [])
+
+  const breakLoading = useCallback(
+    (reason: string, options?: { profileMissing?: boolean }) => {
+      if (process.env.NODE_ENV === "development") {
+        console.error("[Session] Fin de carga:", reason)
+      }
+      profileResolvePendingRef.current = false
+      clearFailsafe()
+      const shouldShowMissing =
+        Boolean(options?.profileMissing) && !organizationIdRef.current
+      if (shouldShowMissing) {
+        setProfileMissing(true)
+      } else {
+        setProfileMissing(false)
+      }
+      setLoading(false)
+    },
+    [clearFailsafe]
+  )
+
+  const armFailsafe = useCallback(() => {
+    clearFailsafe()
+    failsafeTimerRef.current = setTimeout(() => {
+      if (!profileResolvePendingRef.current) return
+      breakLoading("time-out esperando perfil", { profileMissing: false })
+    }, PROFILE_FETCH_FAILSAFE_MS)
+  }, [breakLoading, clearFailsafe])
+
+  function withProfileTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error(message)), ms)
+      promise.then(
+        (value) => {
+          clearTimeout(timer)
+          resolve(value)
+        },
+        (error) => {
+          clearTimeout(timer)
+          reject(error)
+        }
+      )
+    })
+  }
 
   useEffect(() => {
-    migrateLegacyStorageToBranch(BRANCH_GDL)
-    ensureBranchStoresSeeded()
-    try {
-      const rawStored =
-        window.localStorage.getItem(DEMO_ROLE_KEY) ?? window.localStorage.getItem(DEMO_ROLE_KEY_LEGACY) ?? ""
-      const normalized = LEGACY_DEMO_ROLE_MAP[rawStored] ?? rawStored
-      if (isUserRole(normalized)) {
-        setRoleState(normalized)
-        window.localStorage.setItem(DEMO_ROLE_KEY, normalized)
-      }
-      const f = window.localStorage.getItem(DEMO_FILTER_KEY)
-      const storedBranches = readDemoBranches()
-      setBranches(storedBranches)
-      if (f === "global" || storedBranches.some((b) => b.id === f)) setCorporateFilterState(f as CorporateBranchFilter)
-      setGerentes(readGerentesDemo())
-    } catch {
-      //
+    organizationIdRef.current = organizationId
+  }, [organizationId])
+
+  const resetSessionState = useCallback(() => {
+    hydrateSeqRef.current += 1
+    activeUserIdRef.current = ""
+    setAuthSession(null)
+    setOrganizationId("")
+    setUserId("")
+    setBranches([])
+    setGerentes([])
+    setTeamMembers([])
+    setOrganizationLogoUrl(null)
+    setOrganizationCustomName(null)
+    setOrganizationPrimaryColor(null)
+    setOrganizationBrandingReady(false)
+    resetBrandTheme()
+    clearOrganizationBrandingCache()
+    setDisplayName("")
+    setUserEmail("")
+    setWorkshopId(null)
+    setRole(ROLE_DISTRIBUIDOR)
+    setCorporateFilterState("global")
+    setProfileMissing(false)
+    setLoadingPhase("Iniciando…")
+  }, [])
+
+  const loadProfileWithRetry = useCallback(async (userId: string) => {
+    let lastResult: Awaited<ReturnType<typeof fetchAuthProfile>> = {
+      ok: false,
+      kind: "timeout",
+      message: PROFILE_LOAD_ERROR_MESSAGE,
+      details: null,
     }
-    setHydrated(true)
+
+    for (let attempt = 0; attempt < PROFILE_MAX_ATTEMPTS; attempt += 1) {
+      try {
+        const result = await withProfileTimeout(
+          fetchAuthProfile(userId),
+          PROFILE_ATTEMPT_MS,
+          "__profile_timeout__"
+        )
+        if (result.ok) return result
+        lastResult = { ...result, message: PROFILE_LOAD_ERROR_MESSAGE }
+      } catch (error) {
+        lastResult = {
+          ok: false,
+          kind: "timeout",
+          message: PROFILE_LOAD_ERROR_MESSAGE,
+          details: error instanceof Error ? error.message : null,
+        }
+      }
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 300))
+      }
+    }
+    return lastResult
+  }, [])
+
+  const applyCorporateFilterForProfile = useCallback(
+    (profile: AuthProfile, workshops: Workshop[]) => {
+      if (profile.role === ROLE_DISTRIBUIDOR) {
+        try {
+          const f = window.localStorage.getItem(FILTER_KEY)
+          if (f === "global" || workshops.some((b) => b.id === f)) {
+            setCorporateFilterState(f as CorporateBranchFilter)
+          } else {
+            setCorporateFilterState("global")
+          }
+        } catch {
+          setCorporateFilterState("global")
+        }
+      } else if (profile.workshopId) {
+        setCorporateFilterState(profile.workshopId)
+      }
+    },
+    []
+  )
+
+  const loadOrgData = useCallback(async (orgId: string) => {
+    const authSession = await getVerifiedSession()
+    const token = authSession?.access_token
+
+    const teamPromise = (async (): Promise<OrgTeamMember[]> => {
+      if (token) {
+        const result = await listOrganizationTeamMembersAction(token)
+        if (result.ok) return result.members
+        console.warn("[session] Cartera vía servidor:", result.error)
+      }
+      return fetchTeamMembers(orgId)
+    })()
+
+    const [wsResult, teamResult] = await Promise.allSettled([fetchWorkshops(orgId), teamPromise])
+    const ws = wsResult.status === "fulfilled" ? wsResult.value : []
+    const team = teamResult.status === "fulfilled" ? teamResult.value : []
+    const gs = team
+      .filter((m) => m.role === "GERENTE")
+      .map(({ role: _role, ...g }) => g)
+    if (wsResult.status === "rejected") {
+      console.warn("[session] No se pudieron cargar sucursales:", wsResult.reason)
+    }
+    if (teamResult.status === "rejected") {
+      console.warn("[session] No se pudo cargar la cartera de equipo:", teamResult.reason)
+    }
+    return { ws, gs, team }
+  }, [])
+
+  const applyOrganizationBrandingState = useCallback(
+    (
+      orgId: string,
+      branding: {
+        customName: string | null
+        primaryColor: string | null
+        logoUrl: string | null
+      }
+    ) => {
+      setOrganizationCustomName(branding.customName)
+      setOrganizationPrimaryColor(branding.primaryColor)
+      setOrganizationLogoUrl(branding.logoUrl)
+      if (branding.primaryColor) applyBrandTheme(branding.primaryColor)
+      else resetBrandTheme()
+      writeOrganizationBrandingCache(orgId, branding)
+      if (branding.customName?.trim()) clearPendingBranding()
+      setOrganizationBrandingReady(true)
+    },
+    []
+  )
+
+  const hydrateBrandingFromCache = useCallback(
+    (orgId: string) => {
+      const cached = readOrganizationBrandingCache(orgId)
+      if (!cached) return false
+      setOrganizationCustomName(cached.customName)
+      setOrganizationPrimaryColor(cached.primaryColor)
+      setOrganizationLogoUrl(cached.logoUrl)
+      if (cached.primaryColor) applyBrandTheme(cached.primaryColor)
+      setOrganizationBrandingReady(true)
+      return true
+    },
+    []
+  )
+
+  const loadOrganizationBranding = useCallback(
+    async (orgId: string) => {
+      if (!orgId?.trim()) return
+      try {
+        const authSession = await getVerifiedSession()
+        const token = authSession?.access_token
+        if (!token) {
+          setOrganizationBrandingReady(true)
+          return
+        }
+
+        const result = await getOrganizationBrandingAction(token)
+        if (!result.ok) {
+          console.warn("[session] Identidad visual:", result.error)
+          setOrganizationBrandingReady(true)
+          return
+        }
+
+        applyOrganizationBrandingState(orgId, {
+          customName: result.custom_name,
+          primaryColor: result.primary_color,
+          logoUrl: result.logo_url,
+        })
+      } catch (error) {
+        console.warn("[session] No se pudo cargar identidad visual:", error)
+        setOrganizationBrandingReady(true)
+      }
+    },
+    [applyOrganizationBrandingState]
+  )
+
+  const patchOrganizationBranding = useCallback(
+    (patch: {
+      custom_name?: string | null
+      primary_color?: string | null
+      logo_url?: string | null
+    }) => {
+      const orgId = organizationIdRef.current
+      if (!orgId) return
+      const next = {
+        customName:
+          patch.custom_name !== undefined ? patch.custom_name : organizationCustomName,
+        primaryColor:
+          patch.primary_color !== undefined ? patch.primary_color : organizationPrimaryColor,
+        logoUrl: patch.logo_url !== undefined ? patch.logo_url : organizationLogoUrl,
+      }
+      applyOrganizationBrandingState(orgId, next)
+    },
+    [
+      applyOrganizationBrandingState,
+      organizationCustomName,
+      organizationPrimaryColor,
+      organizationLogoUrl,
+    ]
+  )
+
+  const applyProfileFields = useCallback(
+    (profile: AuthProfile) => {
+      activeUserIdRef.current = profile.id
+      organizationIdRef.current = profile.organizationId
+      setUserId(profile.id)
+      setOrganizationId(profile.organizationId)
+      setRole(profile.role)
+      setDisplayName(profile.displayName)
+      setUserEmail(profile.email)
+      setWorkshopId(profile.workshopId)
+      setProfileMissing(false)
+      hydrateBrandingFromCache(profile.organizationId)
+    },
+    [hydrateBrandingFromCache]
+  )
+
+  const syncOrgDataInBackground = useCallback(
+    async (profile: AuthProfile, seq: number) => {
+      setLoadingPhase("Cargando sucursales…")
+      try {
+        const { ws, gs, team } = await withProfileTimeout(
+          loadOrgData(profile.organizationId),
+          ORG_LOAD_TIMEOUT_MS,
+          "__org_timeout__"
+        )
+        if (seq !== hydrateSeqRef.current) return
+        setBranches(ws)
+        setGerentes(gs)
+        setTeamMembers(team)
+        applyCorporateFilterForProfile(profile, ws)
+        hydrateBrandingFromCache(profile.organizationId)
+        void loadOrganizationBranding(profile.organizationId)
+        setLoadingPhase("Listo")
+        writeSessionProfileCache({
+          userId: profile.id,
+          profile,
+          branches: ws,
+          gerentes: gs,
+          teamMembers: team,
+        })
+      } catch {
+        writeSessionProfileCache({
+          userId: profile.id,
+          profile,
+          branches: [],
+          gerentes: [],
+          teamMembers: [],
+        })
+      }
+    },
+    [applyCorporateFilterForProfile, loadOrgData, loadOrganizationBranding, hydrateBrandingFromCache]
+  )
+
+  const applyCachedSession = useCallback(
+    (cache: SessionProfileCache, session: Session) => {
+      ++hydrateSeqRef.current
+      setAuthSession(session)
+      applyProfileFields(cache.profile)
+      setBranches(cache.branches)
+      setGerentes(cache.gerentes)
+      setTeamMembers(cache.teamMembers)
+      applyCorporateFilterForProfile(cache.profile, cache.branches)
+      hydrateBrandingFromCache(cache.profile.organizationId)
+      void loadOrganizationBranding(cache.profile.organizationId)
+      setProfileMissing(false)
+      profileResolvePendingRef.current = false
+      clearFailsafe()
+      setLoading(false)
+    },
+    [applyCorporateFilterForProfile, applyProfileFields, clearFailsafe, hydrateBrandingFromCache, loadOrganizationBranding]
+  )
+
+  const refreshProfileInBackground = useCallback(
+    async (session: Session) => {
+      if (!session?.user) return
+      try {
+        const result = await withProfileTimeout(
+          fetchAuthProfile(session.user.id),
+          PROFILE_ATTEMPT_MS,
+          "__profile_timeout__"
+        )
+        if (!result.ok) {
+          if (isProfileDefinitelyMissing(result) && !organizationIdRef.current) {
+            setProfileMissing(true)
+          }
+          return
+        }
+        if (result.profile.id !== session.user.id) return
+        applyProfileFields(result.profile)
+        setProfileMissing(false)
+        const seq = hydrateSeqRef.current
+        void syncOrgDataInBackground(result.profile, seq)
+      } catch {
+        /* conservar datos en caché */
+      }
+    },
+    [applyProfileFields, syncOrgDataInBackground]
+  )
+
+  const completeProfileSuccess = useCallback(
+    (profile: AuthProfile, seq: number) => {
+      if (seq !== hydrateSeqRef.current) return
+      profileResolvePendingRef.current = false
+      applyProfileFields(profile)
+      clearFailsafe()
+      setProfileMissing(false)
+      setLoading(false)
+      void syncOrgDataInBackground(profile, seq)
+    },
+    [applyProfileFields, clearFailsafe, syncOrgDataInBackground]
+  )
+
+  const revalidateProfile = useCallback(
+    async (session: Session) => {
+      const seq = ++hydrateSeqRef.current
+      setAuthSession(session)
+      setProfileMissing(false)
+      setLoading(true)
+      setLoadingPhase("Obteniendo perfil…")
+      profileResolvePendingRef.current = true
+      armFailsafe()
+
+      try {
+        const result = await loadProfileWithRetry(session.user.id)
+        if (seq !== hydrateSeqRef.current) return false
+
+        if (!result.ok) {
+          if (isProfileDefinitelyMissing(result)) {
+            profileResolvePendingRef.current = false
+            breakLoading("perfil no encontrado", { profileMissing: true })
+            return false
+          }
+          profileResolvePendingRef.current = false
+          breakLoading("error o tiempo de espera al cargar perfil", { profileMissing: false })
+          return false
+        }
+
+        completeProfileSuccess(result.profile, seq)
+        return true
+      } catch (error) {
+        if (seq !== hydrateSeqRef.current) return false
+        profileResolvePendingRef.current = false
+        breakLoading(error instanceof Error ? error.message : "error desconocido", {
+          profileMissing: false,
+        })
+        return false
+      }
+    },
+    [armFailsafe, breakLoading, completeProfileSuccess, loadProfileWithRetry]
+  )
+
+  const revalidateProfileRef = useRef(revalidateProfile)
+  revalidateProfileRef.current = revalidateProfile
+  const applyCachedSessionRef = useRef(applyCachedSession)
+  applyCachedSessionRef.current = applyCachedSession
+  const refreshProfileInBackgroundRef = useRef(refreshProfileInBackground)
+  refreshProfileInBackgroundRef.current = refreshProfileInBackground
+  const breakLoadingRef = useRef(breakLoading)
+  breakLoadingRef.current = breakLoading
+  const resetSessionStateRef = useRef(resetSessionState)
+  resetSessionStateRef.current = resetSessionState
+  const clearFailsafeRef = useRef(clearFailsafe)
+  clearFailsafeRef.current = clearFailsafe
+
+  useEffect(() => {
+    let mounted = true
+    const client = getSupabaseClient()
+
+    if (!client) {
+      setLoading(false)
+      return
+    }
+
+    if (!isSupabaseConfigured()) {
+      setLoading(false)
+      safeNavigate(
+        loginUrlWithMessage("Configuración del servidor incompleta. Contacte al administrador.")
+      )
+      return
+    }
+
+    async function bootstrap(session: Session | null) {
+      if (!mounted) return
+      if (bootstrapDoneRef.current && organizationIdRef.current) return
+
+      if (!session?.user) {
+        clearFailsafeRef.current()
+        resetSessionStateRef.current()
+        setLoading(false)
+        bootstrapDoneRef.current = true
+        return
+      }
+
+      bootstrapDoneRef.current = true
+      const cached = readSessionProfileCache(session.user.id)
+      if (cached) {
+        applyCachedSessionRef.current(cached, session)
+        void refreshProfileInBackgroundRef.current(session)
+        return
+      }
+
+      await revalidateProfileRef.current(session)
+    }
+
+    const { data: sub } = client.auth.onAuthStateChange(async (event, session) => {
+      if (!mounted) return
+
+      if (event === "INITIAL_SESSION") {
+        setLoadingPhase("Verificando sesión…")
+        await bootstrap(session)
+        return
+      }
+
+      if (event === "TOKEN_REFRESHED") return
+
+      if (event === "SIGNED_IN" && session?.user) {
+        if (profileResolvePendingRef.current) return
+        if (
+          activeUserIdRef.current === session.user.id &&
+          organizationIdRef.current
+        ) {
+          return
+        }
+        bootstrapDoneRef.current = true
+        const cached = readSessionProfileCache(session.user.id)
+        if (cached) {
+          applyCachedSessionRef.current(cached, session)
+          void refreshProfileInBackgroundRef.current(session)
+          return
+        }
+        await revalidateProfileRef.current(session)
+        return
+      }
+
+      if (session?.user) {
+        if (session.user.id === activeUserIdRef.current && organizationIdRef.current) return
+      } else if (event === "SIGNED_OUT") {
+        bootstrapDoneRef.current = false
+        clearFailsafeRef.current()
+        clearSupabaseAuthStorage()
+        resetSessionStateRef.current()
+        setLoading(false)
+      }
+    })
+
+    return () => {
+      mounted = false
+      clearFailsafeRef.current()
+      sub.subscription.unsubscribe()
+    }
   }, [])
 
   useEffect(() => {
-    if (!hydrated) return
-    window.localStorage.setItem(DEMO_ROLE_KEY, role)
-  }, [role, hydrated])
+    if (!organizationId || role !== ROLE_DISTRIBUIDOR) return
+    try {
+      window.localStorage.setItem(FILTER_KEY, corporateBranchFilter)
+    } catch {
+      //
+    }
+  }, [corporateBranchFilter, organizationId, role])
 
-  useEffect(() => {
-    if (!hydrated) return
-    window.localStorage.setItem(DEMO_FILTER_KEY, corporateBranchFilter)
-  }, [corporateBranchFilter, hydrated])
+  const refreshBranches = useCallback(async () => {
+    if (!organizationId) return
+    const { ws, gs, team } = await loadOrgData(organizationId)
+    setBranches(ws)
+    setGerentes(gs)
+    setTeamMembers(team)
+  }, [organizationId, loadOrgData])
 
-  const setRole = useCallback((next: UserRole) => {
-    setRoleState(next)
-    if (next !== ROLE_DISTRIBUIDOR) {
-      setCorporateFilterState(profileForRole(next).branchId)
+  const refreshTeamMembers = useCallback(async () => {
+    if (!organizationId) return
+    const authSession = await getVerifiedSession()
+    const token = authSession?.access_token
+    let team: OrgTeamMember[] = []
+    if (token) {
+      const result = await listOrganizationTeamMembersAction(token)
+      if (result.ok) {
+        team = result.members
+      } else {
+        console.warn("[session] refreshTeamMembers:", result.error)
+        team = await fetchTeamMembers(organizationId)
+      }
+    } else {
+      team = await fetchTeamMembers(organizationId)
+    }
+    setTeamMembers(team)
+    setGerentes(team.filter((m) => m.role === "GERENTE").map(({ role: _r, ...g }) => g))
+  }, [organizationId])
+
+  const refreshOrganizationBranding = useCallback(async () => {
+    if (!organizationId) {
+      setOrganizationLogoUrl(null)
+      setOrganizationCustomName(null)
+      setOrganizationPrimaryColor(null)
+      setOrganizationBrandingReady(false)
+      resetBrandTheme()
       return
     }
-    try {
-      const f = window.localStorage.getItem(DEMO_FILTER_KEY)
-      if (f === "global" || branches.some((b) => b.id === f)) setCorporateFilterState(f as CorporateBranchFilter)
-      else setCorporateFilterState("global")
-    } catch {
-      setCorporateFilterState("global")
+    await loadOrganizationBranding(organizationId)
+  }, [organizationId, loadOrganizationBranding])
+
+  const refreshSession = useCallback(async () => {
+    const session = await getVerifiedSession()
+    if (session?.user) {
+      await revalidateProfile(session)
     }
-  }, [branches])
+  }, [revalidateProfile])
+
+  const updateDisplayName = useCallback(async (name: string) => {
+    const authSession = await getVerifiedSession()
+    const token = authSession?.access_token
+    if (!token) {
+      return { ok: false, error: "Sesión no válida. Vuelva a iniciar sesión." }
+    }
+    const result = await updateDisplayNameAction(token, name)
+    if (!result.ok) return { ok: false, error: result.error }
+    setDisplayName(result.display_name)
+    return { ok: true }
+  }, [])
 
   const setCorporateBranchFilter = useCallback((f: CorporateBranchFilter) => {
     setCorporateFilterState(f)
   }, [])
 
-  const profile = profileForRole(role)
-
+  const personaHomeBranchId = workshopId
   const operationalBranchId =
-    role === ROLE_DISTRIBUIDOR ? (corporateBranchFilter === "global" ? null : corporateBranchFilter) : profile.branchId
+    role === ROLE_DISTRIBUIDOR
+      ? corporateBranchFilter === "global"
+        ? null
+        : corporateBranchFilter
+      : workshopId
 
   const displayBranchName =
     role === ROLE_DISTRIBUIDOR && corporateBranchFilter === "global"
       ? t("corporate.globalView")
       : branches.find((b) => b.id === (operationalBranchId ?? corporateBranchFilter))?.name ??
-        branches.find((b) => b.id === profile.branchId)?.name ??
+        (workshopId ? branches.find((b) => b.id === workshopId)?.name : undefined) ??
         t("app.branch")
 
   const roleBadge = useMemo(
     () => ({
-      ...ROLE_BADGE[role],
+      ...ROLE_BADGE_STYLES[role],
       label: t(ROLE_BADGE_KEYS[role]),
     }),
     [role, t]
   )
 
-  const addGerente = useCallback((g: Omit<DemoGerente, "id">) => {
-    const row: DemoGerente = {
-      ...g,
-      id: `ger-${Date.now()}`,
-    }
-    setGerentes((prev) => {
-      const next = [...prev, row]
-      writeGerentesDemo(next)
-      return next
-    })
-  }, [])
-
-  const addBranch = useCallback((b: { name: string; cityLabel: string }) => {
-    const name = b.name.trim()
-    const cityLabel = b.cityLabel.trim()
-    if (!name || !cityLabel) return { ok: false, extraCost: false, reason: "Completa nombre y ciudad." }
-    const duplicated = branches.some((row) => row.name.toLowerCase() === name.toLowerCase())
-    if (duplicated) return { ok: false, extraCost: false, reason: "Ya existe un taller con ese nombre." }
-    const id = `branch-${Date.now().toString(36)}`
-    const nextBranch: MockBranch = {
-      id,
-      name,
-      cityLabel,
-      efficiencyScore: 70 + Math.round(Math.random() * 25),
-    }
-    const next = [...branches, nextBranch]
-    setBranches(next)
-    writeDemoBranches(next)
-    if (typeof window !== "undefined") {
-      if (window.localStorage.getItem(inventoryStorageKey(id)) === null) {
-        writeInventoryForBranch(id, seedInventoryForBranch(id))
+  const addBranch = useCallback(
+    async (b: { name: string; cityLabel: string }) => {
+      const name = b.name.trim()
+      const cityLabel = b.cityLabel.trim()
+      if (!name || !cityLabel) return { ok: false, extraCost: false, reason: "Completa nombre y ciudad." }
+      const duplicated = branches.some((row) => row.name.toLowerCase() === name.toLowerCase())
+      if (duplicated) return { ok: false, extraCost: false, reason: "Ya existe un taller con ese nombre." }
+      try {
+        const client = getSupabaseClient()
+        if (!client) {
+          return { ok: false, extraCost: false, reason: SUPABASE_CONFIG_ERROR }
+        }
+        const { data: sessionData } = await client.auth.getSession()
+        const token = sessionData.session?.access_token
+        if (!token) {
+          return { ok: false, extraCost: false, reason: "Sesión expirada. Inicie sesión de nuevo." }
+        }
+        const result = await createWorkshopAction(token, { name, cityLabel })
+        if (!result.ok) {
+          return { ok: false, extraCost: false, reason: result.error }
+        }
+        const ws = await fetchWorkshops(organizationId)
+        setBranches(ws)
+        return { ok: true, extraCost: false }
+      } catch (e) {
+        return { ok: false, extraCost: false, reason: e instanceof Error ? e.message : "Error al crear taller." }
       }
-      if (window.localStorage.getItem(workOrdersStorageKey(id)) === null) {
-        writeWorkOrdersForBranch(id, seedWorkOrdersForBranch(id))
-        writeWasteLogsForBranch(id, seedWasteLogsDemo(id))
-      }
-    }
-    return { ok: true, extraCost: next.length > 20 }
-  }, [branches])
+    },
+    [branches, organizationId]
+  )
 
   const updateBranch = useCallback(
-    (id: string, patch: { name: string; cityLabel: string }) => {
+    async (id: string, patch: { name: string; cityLabel: string }) => {
       const name = patch.name.trim()
       const cityLabel = patch.cityLabel.trim()
       if (!name || !cityLabel) return { ok: false, reason: "Completa nombre y ciudad." }
@@ -276,120 +819,290 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         (row) => row.id !== id && row.name.toLowerCase() === name.toLowerCase()
       )
       if (duplicated) return { ok: false, reason: "Ya existe otro taller con ese nombre." }
-      const next = branches.map((b) => (b.id === id ? { ...b, name, cityLabel } : b))
-      if (!next.some((b) => b.id === id)) return { ok: false, reason: "Taller no encontrado." }
-      setBranches(next)
-      writeDemoBranches(next)
-      return { ok: true }
+      try {
+        await updateWorkshop(organizationId, id, { name, cityLabel })
+        setBranches((prev) => prev.map((b) => (b.id === id ? { ...b, name, cityLabel } : b)))
+        return { ok: true }
+      } catch (e) {
+        return { ok: false, reason: e instanceof Error ? e.message : "No se pudo guardar." }
+      }
     },
-    [branches]
+    [branches, organizationId]
   )
 
   const removeBranch = useCallback(
-    (id: string) => {
+    async (id: string) => {
       if (branches.length <= 1) return { ok: false, reason: "Debe existir al menos un taller activo." }
       if (!branches.some((b) => b.id === id)) return { ok: false, reason: "Taller no encontrado." }
-      const next = branches.filter((b) => b.id !== id)
-      setBranches(next)
-      writeDemoBranches(next)
-      setGerentes((prev) => {
-        const gnext = prev.filter((g) => g.branchId !== id)
-        writeGerentesDemo(gnext)
-        return gnext
-      })
-      if (corporateBranchFilter === id) setCorporateFilterState("global")
-      return { ok: true }
+      try {
+        await deleteWorkshop(organizationId, id)
+        const [ws, team] = await Promise.all([
+          fetchWorkshops(organizationId),
+          fetchTeamMembers(organizationId),
+        ])
+        setBranches(ws)
+        setTeamMembers(team)
+        setGerentes(team.filter((m) => m.role === "GERENTE").map(({ role: _r, ...g }) => g))
+        if (corporateBranchFilter === id) setCorporateFilterState("global")
+        return { ok: true }
+      } catch (e) {
+        return { ok: false, reason: e instanceof Error ? e.message : "No se pudo eliminar." }
+      }
     },
-    [branches, corporateBranchFilter]
+    [branches, corporateBranchFilter, organizationId]
+  )
+
+  const addTeamMember = useCallback(
+    async (input: {
+      displayName: string
+      email: string
+      pin: string
+      role: CreatableTeamRole
+      branchId: string
+    }) => {
+      if (!organizationId) {
+        return { ok: false, reason: "Sesión sin organización. Vuelva a iniciar sesión." }
+      }
+      if (!branches.some((b) => b.id === input.branchId)) {
+        return { ok: false, reason: "La sucursal seleccionada no es válida." }
+      }
+      try {
+        const client = getSupabaseClient()
+        if (!client) {
+          return { ok: false, reason: SUPABASE_CONFIG_ERROR }
+        }
+        const { data: sessionData } = await client.auth.getSession()
+        const token = sessionData.session?.access_token
+        if (!token) {
+          return { ok: false, reason: "Sesión expirada. Inicie sesión de nuevo." }
+        }
+        const result = await createTeamMemberAction(token, input)
+        if (!result.ok) {
+          return { ok: false, reason: result.error }
+        }
+        await refreshTeamMembers()
+        return { ok: true }
+      } catch (e) {
+        return {
+          ok: false,
+          reason: e instanceof Error ? e.message : "No se pudo registrar el integrante.",
+        }
+      }
+    },
+    [organizationId, branches, refreshTeamMembers]
   )
 
   const updateGerente = useCallback(
-    (id: string, patch: { name?: string; email?: string; branchId?: string }) => {
+    async (
+      id: string,
+      patch: { name?: string; email?: string; branchId?: string; role?: CreatableTeamRole }
+    ) => {
       const nextBranchId = patch.branchId
       if (nextBranchId !== undefined && !branches.some((b) => b.id === nextBranchId)) {
         return { ok: false, reason: "La sucursal indicada no existe." }
       }
-      const name = patch.name !== undefined ? patch.name.trim() : undefined
-      const email = patch.email !== undefined ? patch.email.trim() : undefined
-      if (name !== undefined && !name) return { ok: false, reason: "El nombre no puede quedar vacío." }
-      if (email !== undefined && !email) return { ok: false, reason: "El correo no puede quedar vacío." }
-      setGerentes((prev) => {
-        const idx = prev.findIndex((g) => g.id === id)
-        if (idx < 0) return prev
-        const cur = prev[idx]!
-        const updated: DemoGerente = {
-          ...cur,
-          name: name ?? cur.name,
-          email: email ?? cur.email,
-          branchId: nextBranchId ?? cur.branchId,
+      try {
+        const client = getSupabaseClient()
+        if (!client) {
+          return { ok: false, reason: SUPABASE_CONFIG_ERROR }
         }
-        const next = [...prev.slice(0, idx), updated, ...prev.slice(idx + 1)]
-        writeGerentesDemo(next)
-        return next
-      })
-      return { ok: true }
+        const { data: sessionData } = await client.auth.getSession()
+        const token = sessionData.session?.access_token
+        if (!token) {
+          return { ok: false, reason: "Sesión expirada. Inicie sesión de nuevo." }
+        }
+        const result = await updateTeamMemberAction(token, id, {
+          displayName: patch.name,
+          email: patch.email,
+          branchId: patch.branchId,
+          role: patch.role,
+        })
+        if (!result.ok) {
+          return { ok: false, reason: result.error }
+        }
+        await refreshTeamMembers()
+        return { ok: true }
+      } catch (e) {
+        return { ok: false, reason: e instanceof Error ? e.message : "No se pudo actualizar." }
+      }
     },
-    [branches]
+    [branches, organizationId, refreshTeamMembers]
   )
 
-  const removeGerente = useCallback((id: string) => {
-    setGerentes((prev) => {
-      const next = prev.filter((g) => g.id !== id)
-      writeGerentesDemo(next)
-      return next
-    })
-  }, [])
+  const deactivateTeamMember = useCallback(
+    async (id: string) => {
+      try {
+        const client = getSupabaseClient()
+        if (!client) {
+          return { ok: false, reason: SUPABASE_CONFIG_ERROR }
+        }
+        const { data: sessionData } = await client.auth.getSession()
+        const token = sessionData.session?.access_token
+        if (!token) {
+          return { ok: false, reason: "Sesión expirada. Inicie sesión de nuevo." }
+        }
+        const result = await deactivateTeamMemberAction(token, id)
+        if (!result.ok) {
+          return { ok: false, reason: result.error }
+        }
+        await refreshTeamMembers()
+        return { ok: true }
+      } catch (e) {
+        return {
+          ok: false,
+          reason: e instanceof Error ? e.message : "No se pudo desactivar el integrante.",
+        }
+      }
+    },
+    [refreshTeamMembers]
+  )
 
-  const value = useMemo<DemoSession>(
+  const handleSignOut = useCallback(async () => {
+    clearFailsafe()
+    clearSupabaseAuthStorage()
+    resetSessionState()
+    await supabaseSignOut()
+    setLoading(false)
+    safeNavigate("/login")
+  }, [clearFailsafe, resetSessionState])
+
+  const value = useMemo<AppSession>(
     () => ({
+      loading,
+      loadingPhase,
+      profileMissing,
+      isAuthenticated: Boolean(authSession),
+      organizationId,
+      userId,
       role,
-      setRole,
       roleBadge,
-      corporateBranchFilter: role === ROLE_DISTRIBUIDOR ? corporateBranchFilter : profile.branchId,
+      corporateBranchFilter: role === ROLE_DISTRIBUIDOR ? corporateBranchFilter : workshopId ?? "global",
       setCorporateBranchFilter,
-      personaHomeBranchId: profile.branchId,
+      personaHomeBranchId,
       operationalBranchId,
       displayBranchName,
-      displayName: profile.name,
-      initials: profile.initials,
-      operatorId: profile.operatorId,
+      displayName,
+      email: userEmail,
+      initials: resolveSessionInitials({
+        displayName,
+        email: userEmail,
+        isAuthenticated: Boolean(authSession),
+      }),
+      operatorId: role === "BITACORISTA" || role === "PINTOR" ? userId : null,
       branches,
       gerentes,
-      addGerente,
+      teamMembers,
+      organization: {
+        custom_name: organizationCustomName,
+        primary_color: organizationPrimaryColor,
+        logo_url: organizationLogoUrl,
+        ready: organizationBrandingReady,
+      },
+      patchOrganizationBranding,
+      refreshBranches,
+      refreshTeamMembers,
+      refreshOrganizationBranding,
+      refreshSession,
+      updateDisplayName,
+      signOut: handleSignOut,
+      addTeamMember,
       addBranch,
       updateBranch,
       removeBranch,
       updateGerente,
-      removeGerente,
+      deactivateTeamMember,
     }),
     [
+      loading,
+      loadingPhase,
+      profileMissing,
+      authSession,
+      organizationId,
+      userId,
       role,
-      setRole,
+      roleBadge,
       corporateBranchFilter,
       setCorporateBranchFilter,
+      personaHomeBranchId,
       operationalBranchId,
       displayBranchName,
-      profile.branchId,
-      profile.name,
-      profile.initials,
-      profile.operatorId,
+      displayName,
+      userEmail,
       branches,
       gerentes,
-      addGerente,
+      teamMembers,
+      organizationCustomName,
+      organizationPrimaryColor,
+      organizationLogoUrl,
+      organizationBrandingReady,
+      patchOrganizationBranding,
+      refreshBranches,
+      refreshTeamMembers,
+      refreshOrganizationBranding,
+      refreshSession,
+      updateDisplayName,
+      handleSignOut,
+      addTeamMember,
       addBranch,
       updateBranch,
       removeBranch,
       updateGerente,
-      removeGerente,
-      roleBadge,
-      t,
+      deactivateTeamMember,
+      workshopId,
     ]
   )
 
-  return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>
+  if (loading) {
+    return (
+      <SessionCtx.Provider value={value}>
+        <AppLoading debug={loadingPhase} />
+      </SessionCtx.Provider>
+    )
+  }
+
+  const showProfileMissing =
+    profileMissing && !organizationId && Boolean(authSession)
+
+  const profileLoadStalled =
+    !loading && !organizationId && Boolean(authSession) && !profileMissing
+
+  if (profileLoadStalled) {
+    return (
+      <SessionCtx.Provider value={value}>
+        <AppLoading
+          debug="No se pudo cargar el perfil. Compruebe la conexión o contacte al administrador."
+        />
+      </SessionCtx.Provider>
+    )
+  }
+  if (showProfileMissing) {
+    return (
+      <SessionCtx.Provider value={value}>
+        <ProfileMissingScreen userEmail={authSession?.user.email} onSignOut={handleSignOut} />
+      </SessionCtx.Provider>
+    )
+  }
+
+  return (
+    <SessionCtx.Provider value={value}>
+      <SessionBrandingEffects />
+      {children}
+    </SessionCtx.Provider>
+  )
 }
 
-export function useSession(): DemoSession {
+function SessionBrandingEffects() {
+  const session = useSession()
+  return (
+    <>
+      <BrandingTheme primaryColor={session.organization.primary_color} />
+      <DocumentTitle customName={session.organization.custom_name} />
+      <DynamicFavicon logoUrl={session.organization.logo_url} />
+    </>
+  )
+}
+
+export function useSession(): AppSession {
   const ctx = useContext(SessionCtx)
   if (!ctx) throw new Error("useSession debe usarse dentro de SessionProvider")
   return ctx
