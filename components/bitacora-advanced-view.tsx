@@ -71,6 +71,7 @@ import {
   type UnifiedOrder,
 } from "@/components/work-orders-active-grid"
 import { EvidencePhotoUpload } from "@/components/evidence-photo-upload"
+import { MixIngredientStockCell } from "@/components/mix-ingredient-stock-cell"
 import { OrderCloseGovernancePanel } from "@/components/order-close-governance"
 import { ManagerPinApprovalDialog } from "@/components/manager-pin-approval-dialog"
 import { Switch } from "@/components/ui/switch"
@@ -806,6 +807,11 @@ function Step1Vehicle({
         </select>
         {data.otType === "RETRABAJO" && (
           <p className="text-[11px] text-amber-700">Esta OT se registrará como costo de falla, no como ingreso.</p>
+        )}
+        {data.otType === "CORTESIA" && (
+          <p className="text-[11px] text-blue-700 dark:text-blue-300">
+            Esta OT se registrará como cortesía, no generará ingresos.
+          </p>
         )}
       </div>
       <Combobox label={t("wizard.client")} value={data.client} onChange={(v) => set("client", v)} options={CLIENTS} error={err("client")} disabled={readOnly} />
@@ -3228,12 +3234,18 @@ export function BitacoraAdvancedView({
       <div className="p-4 md:p-6 space-y-4 font-inter">
         <div>
           <h2 className="text-xl font-bold text-foreground">
-            {role === "DISTRIBUIDOR" ? "Bitácora · Modo consulta" : "Bitácora · Auditoría"}
+            {role === "DISTRIBUIDOR"
+              ? "Bitácora · Modo consulta"
+              : role === "VISOR"
+                ? "Bitácora · Visor"
+                : "Bitácora · Auditoría"}
           </h2>
           <p className="text-sm text-muted-foreground max-w-2xl">
             {role === "DISTRIBUIDOR"
               ? "Vista de solo lectura de las órdenes de la sede. No puede crear, editar ni confirmar OT desde este perfil."
-              : "Vista de solo lectura para supervisión. No se crean ni confirman OT desde este perfil; el inventario físico lo concilia el Administrador de almacén."}
+              : role === "VISOR"
+                ? "Consulta de órdenes activas y cerradas. Puede buscar, filtrar e imprimir/exportar reportes PDF. No puede crear ni editar OT, confirmar mezclas ni gestionar colaboradores."
+                : "Vista de solo lectura para supervisión. No se crean ni confirman OT desde este perfil; el inventario físico lo concilia el Administrador de almacén."}
           </p>
           {listSearchQuery && (
             <p className="text-sm text-muted-foreground mt-2">
@@ -3488,14 +3500,7 @@ export function BitacoraAdvancedView({
                           >
                             <td className="px-3 py-2 font-mono text-xs">{i.productCode}</td>
                             <td className="px-3 py-2 text-muted-foreground max-w-[260px]">{i.description}</td>
-                            <td
-                              className={cn(
-                                "px-3 py-2 text-right font-semibold whitespace-nowrap",
-                                i.grams > i.stock ? "text-red-600" : "text-foreground"
-                              )}
-                            >
-                              {formatQuantityDisplay(i.stock, 3)} {i.unit}
-                            </td>
+                            <MixIngredientStockCell ingredient={i} />
                             <td className="px-3 py-2 text-right font-bold text-primary tabular-nums">
                               {formatQuantityDisplay(i.grams, 3)} {i.unit}
                             </td>

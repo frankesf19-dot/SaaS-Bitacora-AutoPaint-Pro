@@ -3,6 +3,8 @@
  * Normaliza en escala fija (6 decimales) solo para evitar drift de float;
  * no redondea cantidades de negocio a 2 decimales en cálculos internos.
  */
+import { formatCurrency } from "@/lib/format"
+
 const SCALE = 1_000_000
 
 function toScaled(n: number): number {
@@ -52,6 +54,36 @@ export function parseQuantityInput(raw: string): number {
   if (!normalized) return 0
   const v = Number(normalized)
   return Number.isFinite(v) ? Math.max(0, v) : 0
+}
+
+/** Permite escribir decimales parciales (ej. "0.") sin forzar número en cada tecla. */
+export function sanitizeDecimalTyping(raw: string): string {
+  const normalized = raw.replace(",", ".")
+  if (normalized === "") return ""
+  if (!/^\d*\.?\d*$/.test(normalized)) return raw.slice(0, -1)
+  return normalized
+}
+
+/** Solo dígitos enteros; vacío permitido mientras se escribe. */
+export function sanitizeIntegerTyping(raw: string): string {
+  if (raw === "") return ""
+  return raw.replace(/\D/g, "")
+}
+
+/** Convierte un número a texto de input (sin separadores de miles). */
+export function numberToDecimalInput(value: number, maxFractionDigits = 6): string {
+  if (!Number.isFinite(value) || value <= 0) return ""
+  const fixed = value.toFixed(maxFractionDigits)
+  return fixed.replace(/\.?0+$/, "")
+}
+
+/** Entero positivo para cantidades de piezas; vacío o inválido → fallback. */
+export function parsePositiveIntInput(raw: string, fallback = 1, min = 1): number {
+  const trimmed = raw.trim()
+  if (!trimmed) return fallback
+  const v = parseInt(trimmed, 10)
+  if (!Number.isFinite(v) || v < min) return fallback
+  return v
 }
 
 /** Parseo de conteo físico: vacío = null; conserva decimales del usuario (ej. 1520.355). */
@@ -113,11 +145,17 @@ export function formatMoneyDisplay(
   maxFractionDigits = 2,
   minFractionDigits?: number
 ): string {
-  if (!Number.isFinite(value)) return "$0"
-  const min = minFractionDigits ?? Math.min(2, maxFractionDigits)
-  const n = value.toLocaleString(undefined, {
-    maximumFractionDigits: maxFractionDigits,
+  const min = minFractionDigits ?? (maxFractionDigits === 2 ? 2 : Math.min(2, maxFractionDigits))
+  if (!Number.isFinite(value)) {
+    return formatCurrency(0)
+  }
+  if (maxFractionDigits === 2 && min === 2) {
+    return formatCurrency(value)
+  }
+  return new Intl.NumberFormat("es-MX", {
+    style: "currency",
+    currency: "MXN",
     minimumFractionDigits: min,
-  })
-  return `$${n}`
+    maximumFractionDigits: maxFractionDigits,
+  }).format(value)
 }

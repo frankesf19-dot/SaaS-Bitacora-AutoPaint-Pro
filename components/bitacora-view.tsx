@@ -3,17 +3,8 @@
 import { useState, useMemo, useEffect, useRef } from "react"
 import { cn } from "@/lib/utils"
 import { vehicleStep1Schema, parseVehicleStep1Errors, type VehicleStep1Data } from "@/lib/vehicle-step1-schema"
-import {
-  readFormulaCatalog,
-  recalculateFormula,
-  type PaintFormulaMaster,
-} from "@/lib/paint-formulas"
-import {
-  applyInventoryMovement,
-  readInventory,
-  writeInventory,
-  type InventoryMovementLine,
-} from "@/lib/inventory-store"
+import { recalculateFormula, type PaintFormulaMaster } from "@/lib/paint-formulas"
+import { applyInventoryMovement, type InventoryItem, type InventoryMovementLine } from "@/lib/inventory-store"
 import { add, formatMoneyDisplay, formatQuantityDisplay, proportionalCost } from "@/lib/precision-math"
 import {
   ChevronRight,
@@ -932,18 +923,9 @@ export function BitacoraView() {
   const [lineItems, setLineItems] = useState<LineItemPiece[]>([])
   const [evidence, setEvidence] = useState<Record<string, EvidenceState>>({})
   const [step1ShowErrors, setStep1ShowErrors] = useState(false)
-  const [formulaCatalog, setFormulaCatalog] = useState<PaintFormulaMaster[]>(() => readFormulaCatalog())
+  const [formulaCatalog] = useState<PaintFormulaMaster[]>([])
+  const [inventory, setInventory] = useState<InventoryItem[]>([])
   const [savedOrders, setSavedOrders] = useState<SavedWorkOrder[]>([])
-
-  useEffect(() => {
-    const refreshCatalog = () => setFormulaCatalog(readFormulaCatalog())
-    window.addEventListener("focus", refreshCatalog)
-    window.addEventListener("storage", refreshCatalog)
-    return () => {
-      window.removeEventListener("focus", refreshCatalog)
-      window.removeEventListener("storage", refreshCatalog)
-    }
-  }, [])
 
   useEffect(() => {
     if (formulaCatalog.length === 0) return
@@ -1001,8 +983,7 @@ export function BitacoraView() {
       quantity: i.qty,
       unit: i.unit,
     }))
-    const nextInventory = applyInventoryMovement(readInventory(), lines, "out")
-    writeInventory(nextInventory)
+    setInventory((prev) => applyInventoryMovement(prev, lines, "out"))
     setSavedOrders((prev) => [
       {
         id: `wo-${Date.now()}`,
@@ -1020,7 +1001,7 @@ export function BitacoraView() {
   const cancelOrder = (id: string) => {
     const order = savedOrders.find((o) => o.id === id)
     if (!order || order.status === "cancelled") return
-    writeInventory(applyInventoryMovement(readInventory(), order.lines, "in"))
+    setInventory((prev) => applyInventoryMovement(prev, order.lines, "in"))
     setSavedOrders((prev) => prev.map((o) => (o.id === id ? { ...o, status: "cancelled" } : o)))
   }
 
@@ -1036,10 +1017,11 @@ export function BitacoraView() {
       quantity: i.recalculatedQty,
       unit: i.unit,
     }))
-    let inventory = readInventory()
-    inventory = applyInventoryMovement(inventory, order.lines, "in")
-    inventory = applyInventoryMovement(inventory, newLines, "out")
-    writeInventory(inventory)
+    setInventory((prev) => {
+      let next = applyInventoryMovement(prev, order.lines, "in")
+      next = applyInventoryMovement(next, newLines, "out")
+      return next
+    })
     setSavedOrders((prev) =>
       prev.map((o) => (o.id === id ? { ...o, targetWeight: newTarget, lines: newLines } : o))
     )

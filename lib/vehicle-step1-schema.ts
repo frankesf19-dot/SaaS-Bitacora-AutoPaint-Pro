@@ -1,9 +1,14 @@
 import { z } from "zod"
 
+const jobOrderTypeSchema = z.enum(["NORMAL", "RETRABAJO", "CORTESIA"])
+
 /** Paso 1 — Vehículo. Todos obligatorios salvo VIN. */
 export const vehicleStep1Schema = z.object({
   orderNum: z.string().min(1, "Campo obligatorio"),
+  otType: jobOrderTypeSchema,
   client: z.string().min(1, "Campo obligatorio"),
+  serviceSource: z.string().min(1, "Campo obligatorio"),
+  advisorConsultant: z.string().min(1, "Campo obligatorio"),
   piramide: z.string().min(1, "Campo obligatorio"),
   brand: z.string().min(1, "Campo obligatorio"),
   line: z.string().min(1, "Campo obligatorio"),
@@ -18,6 +23,7 @@ export const vehicleStep1Schema = z.object({
 })
 
 export type VehicleStep1Data = z.infer<typeof vehicleStep1Schema>
+export type JobOrderType = z.infer<typeof jobOrderTypeSchema>
 
 export function parseVehicleStep1Errors(data: unknown): Record<string, string> {
   const r = vehicleStep1Schema.safeParse(data)

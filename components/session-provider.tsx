@@ -146,6 +146,7 @@ const ROLE_BADGE_KEYS: Record<UserRole, string> = {
   ADMINISTRADOR: "roles.badgeAdministrator",
   BITACORISTA: "roles.badgeLogkeeper",
   PINTOR: "roles.badgePainter",
+  VISOR: "roles.badgeViewer",
 }
 
 import { resolveSessionInitials } from "@/lib/session-initials"

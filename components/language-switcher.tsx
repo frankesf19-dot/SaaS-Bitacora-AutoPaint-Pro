@@ -12,7 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 
-export function LanguageSwitcher() {
+export function LanguageSwitcher({ compact = false }: { compact?: boolean }) {
   const { language, setLanguage, t } = useTranslation()
   const current = LANGUAGES.find((l) => l.code === language) ?? LANGUAGES[0]
 
@@ -22,16 +22,23 @@ export function LanguageSwitcher() {
         <button
           type="button"
           className={cn(
-            "hidden md:inline-flex shrink-0 items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-colors text-xs font-semibold",
-            "border-border/80 bg-secondary/50 text-foreground hover:bg-secondary"
+            "hidden md:inline-flex shrink-0 items-center justify-center transition-colors",
+            compact
+              ? "size-9 rounded-full bg-slate-50 border border-slate-100 hover:bg-slate-100/80 text-lg leading-none"
+              : cn(
+                  "gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold",
+                  "border-border/80 bg-secondary/50 text-foreground hover:bg-secondary"
+                )
           )}
           aria-label={t("header.language")}
         >
-          <Languages className="w-3.5 h-3.5 text-muted-foreground" />
-          <span className="text-base leading-none" aria-hidden>
+          {!compact && <Languages className="w-3.5 h-3.5 text-muted-foreground" />}
+          <span className="leading-none" aria-hidden>
             {current.flag}
           </span>
-          <span className="uppercase tracking-wide text-[10px] text-muted-foreground">{language}</span>
+          {!compact && (
+            <span className="uppercase tracking-wide text-[10px] text-muted-foreground">{language}</span>
+          )}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-44">

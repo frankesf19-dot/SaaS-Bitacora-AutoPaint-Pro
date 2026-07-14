@@ -7,6 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "audit:supabase-columns": "tsx scripts/audit-supabase-column-casing.ts",
     "test:e2e-workflow": "tsx --env-file=.env.local scripts/test-e2e-workflow.ts",
     "provision:distributors": "tsx --env-file=.env.local scripts/provision-distributor-orgs.ts",
     "test:e2e": "playwright test",

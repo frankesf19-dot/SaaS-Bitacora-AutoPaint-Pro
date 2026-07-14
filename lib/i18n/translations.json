@@ -6,6 +6,7 @@
     "inventory": { "es": "Inventario", "en": "Inventory", "zh": "库存" },
     "formulas": { "es": "Fórmulas", "en": "Formulas", "zh": "配方" },
     "orders": { "es": "Pedidos", "en": "Orders", "zh": "订单" },
+    "reportes": { "es": "Reportes", "en": "Reports", "zh": "报告" },
     "settings": { "es": "Configuración", "en": "Settings", "zh": "设置" },
     "profile": { "es": "Mi Perfil", "en": "My Profile", "zh": "我的资料" }
   },
@@ -83,6 +84,7 @@
     "quantity": { "es": "Cantidad", "en": "Quantity", "zh": "数量" },
     "unit": { "es": "Unidad", "en": "Unit", "zh": "单位" },
     "name": { "es": "Nombre", "en": "Name", "zh": "名称" },
+    "productCode": { "es": "Código de producto", "en": "Product code", "zh": "产品编码" },
     "searchPlaceholder": { "es": "Buscar producto o proveedor...", "en": "Search product or supplier...", "zh": "搜索产品或供应商..." },
     "physicalAudit": { "es": "Realizar Auditoría Física", "en": "Run Physical Audit", "zh": "进行实物盘点" },
     "newProduct": { "es": "Nuevo Producto", "en": "New Product", "zh": "新产品" },
@@ -138,6 +140,7 @@
     "catAdditives": { "es": "Aditivos", "en": "Additives", "zh": "添加剂" },
     "initialQty": { "es": "Cantidad inicial", "en": "Initial quantity", "zh": "初始数量" },
     "namePlaceholder": { "es": "Ej. Pintura base Rojo Fuego", "en": "e.g. Fire Red base paint", "zh": "例如：火焰红底漆" },
+    "productCodePlaceholder": { "es": "Ej. T-120 o MSK-3M", "en": "e.g. T-120 or MSK-3M", "zh": "例如：T-120 或 MSK-3M" },
     "supplierPlaceholder": { "es": "Ej. Axalta, 3M México...", "en": "e.g. Axalta, 3M...", "zh": "例如：Axalta、3M..." },
     "unitPlaceholder": { "es": "ml, g, pzas...", "en": "ml, g, pcs...", "zh": "ml、g、件..." },
     "saveProduct": { "es": "Guardar producto", "en": "Save product", "zh": "保存产品" }
@@ -145,12 +148,15 @@
   "corporate": {
     "view": { "es": "Vista corporativa", "en": "Corporate View", "zh": "企业视图" },
     "networkRevenue": { "es": "Ingresos de la red", "en": "Network Revenue", "zh": "网络总收入" },
+    "activeWorkshops": { "es": "Talleres en la red", "en": "Shops in the network", "zh": "网络车间数" },
+    "activeWorkshopsSub": { "es": "Sedes activas registradas en el sistema", "en": "Active branches registered in the system", "zh": "系统中已注册的有效门店" },
+    "activeWorkshopsFoot": { "es": "Total de talleres con licencia activa.", "en": "Total licensed active shops.", "zh": "已授权的有效车间总数。" },
     "efficiencyRanking": { "es": "Ranking eficiencia talleres", "en": "Workshop Efficiency Ranking", "zh": "车间效率排名" },
     "nationalAlerts": { "es": "Alertas inventario nacional", "en": "National Inventory Alerts", "zh": "全国库存预警" },
     "printReport": { "es": "Imprimir reporte", "en": "Print Report", "zh": "打印报告" },
     "loading": { "es": "Cargando estadísticas corporativas...", "en": "Loading corporate statistics...", "zh": "正在加载企业统计..." },
     "multisite": { "es": "Multisede · {count} talleres independientes", "en": "Multi-site · {count} independent shops", "zh": "多门店 · {count} 个独立车间" },
-    "globalTotal": { "es": "Total global", "en": "Global total", "zh": "全局合计" },
+    "globalTotal": { "es": "Todos", "en": "All", "zh": "全部" },
     "globalView": { "es": "Vista global · Red corporativa", "en": "Global view · Corporate network", "zh": "全局视图 · 企业网络" },
     "revenueGlobalSub": { "es": "Suma ventas/costeo material · {period} · todas las sedes", "en": "Sales/material costing sum · {period} · all branches", "zh": "销售/材料成本合计 · {period} · 全部门店" },
     "revenueBranchSub": { "es": "Filtrado a la sucursal seleccionada · {period}", "en": "Filtered to selected branch · {period}", "zh": "已筛选所选门店 · {period}" },
@@ -161,7 +167,7 @@
     "monthlyCompare": { "es": "Comparativo mensual por sede", "en": "Monthly comparison by branch", "zh": "按门店月度对比" },
     "filteredBy": { "es": "Vista filtrada por {period}. Cada grupo muestra barras por taller.", "en": "Filtered by {period}. Each group shows bars per shop.", "zh": "按 {period} 筛选。每组显示各车间柱状图。" },
     "profitRanking": { "es": "Ranking de rentabilidad por taller", "en": "Profitability ranking by shop", "zh": "按车间盈利能力排名" },
-    "revenueSource": { "es": "Fuente: suma suggestedPrice OT persistidas por sede.", "en": "Source: sum of persisted WO suggestedPrice per branch.", "zh": "来源：各门店持久化工单建议价合计。" },
+    "revenueSource": { "es": "Fuente: suma de precio sugerido solo en OT tipo Normal (excluye Retrabajo y Cortesía).", "en": "Source: sum of suggested price for Normal work orders only (excludes Rework and Courtesy).", "zh": "来源：仅统计“正常”工单的建议价合计（不含返工与礼遇）。" },
     "topBranches": { "es": "Top sedes", "en": "Top branches", "zh": "领先门店" },
     "metric": { "es": "Métrica", "en": "Metric", "zh": "指标" },
     "otherShops": { "es": "Otros talleres", "en": "Other shops", "zh": "其他车间" },
@@ -195,14 +201,26 @@
     "managerTitle": { "es": "GERENTE", "en": "MANAGER", "zh": "经理" },
     "administratorTitle": { "es": "ADMINISTRADOR", "en": "ADMINISTRATOR", "zh": "管理员" },
     "logkeeperTitle": { "es": "BITACORISTA", "en": "LOG KEEPER", "zh": "记录员" },
+    "painterTitle": { "es": "PINTOR", "en": "PAINTER", "zh": "喷漆工" },
+    "viewerTitle": { "es": "VISOR", "en": "VIEWER", "zh": "观察员" },
     "distributorSubtitle": { "es": "Control total · Ojo de Dios", "en": "Full control · God view", "zh": "全局管控 · 上帝视角" },
     "managerSubtitle": { "es": "Gestión de taller y supervisión", "en": "Shop management & supervision", "zh": "车间管理与督导" },
     "administratorSubtitle": { "es": "Inventario y almacén", "en": "Inventory & warehouse", "zh": "库存与仓储" },
     "logkeeperSubtitle": { "es": "Captura operativa en piso", "en": "Floor operational capture", "zh": "现场作业录入" },
+    "painterSubtitle": { "es": "Mezcla, fórmulas y evidencia fotográfica", "en": "Mix, formulas & photo evidence", "zh": "混合、配方与照片证据" },
+    "viewerSubtitle": { "es": "Consulta de bitácora y reportes PDF", "en": "Logbook view & PDF reports", "zh": "日志查询与 PDF 报表" },
     "badgeDistributor": { "es": "Distribuidor · Control total", "en": "Distributor · Full control", "zh": "分销商 · 全局管控" },
     "badgeManager": { "es": "Gerente · Taller y supervisión", "en": "Manager · Shop supervision", "zh": "经理 · 车间督导" },
     "badgeAdministrator": { "es": "Administrador · Inventario / almacén", "en": "Administrator · Inventory / warehouse", "zh": "管理员 · 库存/仓储" },
-    "badgeLogkeeper": { "es": "Bitacorista · Captura en piso", "en": "Log keeper · Floor capture", "zh": "记录员 · 现场录入" }
+    "badgeLogkeeper": { "es": "Bitacorista · Captura en piso", "en": "Log keeper · Floor capture", "zh": "记录员 · 现场录入" },
+    "badgePainter": { "es": "Pintor · Mezcla y evidencia", "en": "Painter · Mix & evidence", "zh": "喷漆工 · 混合与证据" },
+    "badgeViewer": { "es": "Visor · Solo consulta", "en": "Viewer · Read-only", "zh": "观察员 · 只读" },
+    "nameDistributor": { "es": "Distribuidor", "en": "Distributor", "zh": "分销商" },
+    "nameManager": { "es": "Gerente", "en": "Manager", "zh": "经理" },
+    "nameAdministrator": { "es": "Administrador", "en": "Administrator", "zh": "管理员" },
+    "nameLogkeeper": { "es": "Bitacorista", "en": "Log keeper", "zh": "记录员" },
+    "namePainter": { "es": "Pintor", "en": "Painter", "zh": "喷漆工" },
+    "nameViewer": { "es": "Visor", "en": "Viewer", "zh": "观察员" }
   },
   "wizard": {
     "vehicle": { "es": "Vehículo", "en": "Vehicle", "zh": "车辆" },
@@ -211,6 +229,7 @@
     "processives": { "es": "Procesivos", "en": "Process materials", "zh": "辅料" },
     "evidence": { "es": "Evidencia", "en": "Evidence", "zh": "证据" },
     "summary": { "es": "Resumen", "en": "Summary", "zh": "摘要" },
+    "technicalSummary": { "es": "Resumen técnico", "en": "Technical summary", "zh": "技术摘要" },
     "stepOf": { "es": "Paso {current} de {total}", "en": "Step {current} of {total}", "zh": "第 {current} 步，共 {total} 步" },
     "newWorkOrder": { "es": "Nueva Orden de Trabajo", "en": "New Work Order", "zh": "新工作订单" },
     "editWorkOrder": { "es": "Editar orden de trabajo", "en": "Edit work order", "zh": "编辑工作订单" },
@@ -245,9 +264,10 @@
     "tonePlaceholder": { "es": "Ej. Más amarillento, más oscuro...", "en": "e.g. More yellow, darker...", "zh": "例如：更黄、更深..." },
     "confirmNoPermission": { "es": "Sin permiso para confirmar y descontar inventario", "en": "No permission to confirm and deduct inventory", "zh": "无权限确认并扣减库存" },
     "ordersInBranch": { "es": "Órdenes en sucursal", "en": "Orders in branch", "zh": "门店订单" },
-    "gridDistTitle": { "es": "Dash · OT en sucursal", "en": "Dash · WOs in branch", "zh": "面板 · 门店工单" },
-    "gridMineTitle": { "es": "Dash · mis OT en sucursal", "en": "Dash · my WOs in branch", "zh": "面板 · 我的门店工单" },
-    "gridSubtitle": { "es": "Vista en cuadrícula (mismo formato que dashboard). Editar abre la OT en el wizard completo.", "en": "Grid view (same as dashboard). Edit opens full wizard.", "zh": "网格视图（与仪表板相同）。编辑打开完整向导。" },
+    "gridDistTitle": { "es": "OT en Sucursal", "en": "WOs at Branch", "zh": "门店工单" },
+    "gridMineTitle": { "es": "OT en Sucursal", "en": "WOs at Branch", "zh": "门店工单" },
+    "gridPainterTitle": { "es": "OT en Sucursal", "en": "WOs at Branch", "zh": "门店工单" },
+    "gridSubtitle": { "es": "", "en": "", "zh": "" },
     "auditReadOnly": { "es": "Vista de solo lectura para supervisión. No se crean ni confirman OT desde este perfil.", "en": "Read-only supervision view. No WO create/confirm from this profile.", "zh": "只读督导视图。此档案无法创建或确认工单。" },
     "noOrders": { "es": "Sin órdenes registradas en esta sede.", "en": "No orders registered at this branch.", "zh": "本门店无登记订单。" },
     "client": { "es": "Cliente / Aseguradora", "en": "Client / Insurer", "zh": "客户 / 保险公司" },
@@ -257,6 +277,9 @@
     "colorCode": { "es": "Código de color", "en": "Color code", "zh": "颜色代码" },
     "colorName": { "es": "Nombre del color", "en": "Color name", "zh": "颜色名称" },
     "assignedPainter": { "es": "Pintor asignado", "en": "Assigned painter", "zh": "指定喷漆工" },
+    "painterPlaceholder": { "es": "Seleccionar pintor…", "en": "Select painter…", "zh": "选择喷漆工…" },
+    "painterSelectEmpty": { "es": "— Seleccionar pintor —", "en": "— Select painter —", "zh": "— 选择喷漆工 —" },
+    "painterSelectNoOptions": { "es": "No hay pintores registrados en esta sucursal.", "en": "No painters registered at this branch.", "zh": "此分店暂无喷漆工。" },
     "addPiece": { "es": "Agregar pieza", "en": "Add part", "zh": "添加部件" },
     "registeredPieces": { "es": "Piezas registradas", "en": "Registered parts", "zh": "已登记部件" },
     "materialCol": { "es": "Material", "en": "Material", "zh": "材料" },
@@ -290,20 +313,37 @@
     "formulasTitle": { "es": "Fórmulas de Pintura", "en": "Paint Formulas", "zh": "油漆配方" },
     "formulasSubtitle": { "es": "Recetas reutilizables para órdenes de trabajo", "en": "Reusable recipes for work orders", "zh": "可复用工作订单配方" },
     "settingsTitle": { "es": "Configuración", "en": "Settings", "zh": "设置" },
-    "settingsSubtitle": { "es": "Perfil y administración de red", "en": "Profile & network administration", "zh": "档案与网络管理" },
+    "settingsSubtitle": { "es": "Administración de red y equipo", "en": "Network & team administration", "zh": "网络与团队管理" },
+    "profileTitle": { "es": "Mi Perfil", "en": "My Profile", "zh": "我的资料" },
+    "profileSubtitle": { "es": "Rol, sede y PIN de acceso", "en": "Role, branch & access PIN", "zh": "角色、门店与访问 PIN" },
+    "reportesTitle": { "es": "Centro de Reportes", "en": "Reports Center", "zh": "报告中心" },
+    "reportesSubtitle": { "es": "Análisis operativo Auto Paint Pro", "en": "Auto Paint Pro operational analytics", "zh": "Auto Paint Pro 运营分析" },
     "searchOrders": { "es": "Buscar órdenes...", "en": "Search orders...", "zh": "搜索订单..." },
+    "searchNoResults": { "es": "No se encontraron órdenes con ese criterio.", "en": "No orders matched your search.", "zh": "未找到匹配的订单。" },
+    "searchBitacoraDenied": { "es": "Tu rol no tiene acceso al módulo Bitácora.", "en": "Your role cannot access the Logbook module.", "zh": "您的角色无法访问日志模块。" },
+    "searchMultipleResults": { "es": "Se encontraron {count} órdenes. Filtrando en Bitácora.", "en": "{count} orders found. Filtering in Logbook.", "zh": "找到 {count} 个订单。已在日志中筛选。" },
+    "searchFilteredLabel": { "es": "Resultados para «{query}»", "en": "Results for “{query}”", "zh": "“{query}”的搜索结果" },
     "activeSession": { "es": "Sesión activa · SaaS Multi-Sede", "en": "Active session · Multi-site SaaS", "zh": "活跃会话 · 多门店 SaaS" },
     "language": { "es": "Idioma", "en": "Language", "zh": "语言" },
     "notifications": { "es": "Notificaciones", "en": "Notifications", "zh": "通知" },
+    "criticalStockTitle": { "es": "Stock crítico", "en": "Critical stock", "zh": "临界库存" },
+    "criticalStockSubtitle": { "es": "Productos en o por debajo del mínimo configurado", "en": "Products at or below configured minimum", "zh": "达到或低于最低库存的产品" },
+    "criticalStockEmpty": { "es": "No hay productos que requieran reabastecimiento.", "en": "No products need restocking.", "zh": "没有需要补货的产品。" },
+    "criticalStockLoading": { "es": "Consultando inventario…", "en": "Loading inventory…", "zh": "正在加载库存…" },
     "site": { "es": "Sede", "en": "Branch", "zh": "门店" },
-    "siteTotal": { "es": "Total", "en": "Total", "zh": "合计" },
+    "siteTotal": { "es": "Todos", "en": "All", "zh": "全部" },
+    "selectWorkshop": { "es": "Seleccionar Taller:", "en": "Select shop:", "zh": "选择车间：" },
+    "scopeFullControl": { "es": "Control Total", "en": "Full Control", "zh": "全局管控" },
+    "accountSummary": { "es": "Resumen de cuenta", "en": "Account summary", "zh": "账户摘要" },
+    "accountMenu": { "es": "Menú de cuenta", "en": "Account menu", "zh": "账户菜单" },
     "permInventory": { "es": "Inventario en menú: sí", "en": "Inventory in menu: yes", "zh": "菜单含库存：是" },
     "permInventoryNo": { "es": "Inventario en menú: no", "en": "Inventory in menu: no", "zh": "菜单含库存：否" },
     "permBitacora": { "es": "Bitácora captura: sí", "en": "Log capture: yes", "zh": "日志录入：是" },
     "permBitacoraNo": { "es": "Bitácora captura: no", "en": "Log capture: no", "zh": "日志录入：否" },
     "permDelete": { "es": "Eliminar productos: permitido", "en": "Delete products: allowed", "zh": "删除产品：允许" },
     "permDeleteNo": { "es": "Eliminar productos: bloqueado", "en": "Delete products: blocked", "zh": "删除产品：禁止" },
-    "roleSwitchHint": { "es": "Cuatro roles jerárquicos. El cambio se guarda en esta sesión del navegador.", "en": "Four hierarchical roles. Change is saved in this browser session.", "zh": "四个层级角色。更改保存在本浏览器会话。" }
+    "roleDemo": { "es": "Rol Demo", "en": "Demo role", "zh": "演示角色" },
+    "roleSwitchHint": { "es": "Seis roles operativos. El cambio se guarda en esta sesión del navegador.", "en": "Six operational roles. Change is saved in this browser session.", "zh": "六种操作角色。更改保存在本浏览器会话。" }
   },
   "app": {
     "productName": { "es": "Auto Paint Pro", "en": "Auto Paint Pro", "zh": "Auto Paint Pro" },
@@ -319,6 +359,7 @@
     "year": { "es": "Año", "en": "Year", "zh": "年" },
     "filter": { "es": "Filtrar", "en": "Filter", "zh": "筛选" },
     "selectWeek": { "es": "Selecciona semana", "en": "Select week", "zh": "选择周" },
+    "weekOfYear": { "es": "Semana del año", "en": "Week of year", "zh": "年度周次" },
     "periodWeek": { "es": "Semana ({label})", "en": "Week ({label})", "zh": "周（{label}）" },
     "periodMonth": { "es": "Mes ({month} {year})", "en": "Month ({month} {year})", "zh": "月（{month} {year}）" },
     "periodYear": { "es": "Año ({year})", "en": "Year ({year})", "zh": "年（{year}）" },
@@ -347,10 +388,12 @@
     "reworks": { "es": "Retrabajos", "en": "Reworks", "zh": "返工" },
     "risk": { "es": "Riesgo", "en": "Risk", "zh": "风险" },
     "orderTrend": { "es": "Tendencia de Ordenes", "en": "Order Trend", "zh": "订单趋势" },
+    "noDataForPeriod": { "es": "Sin datos para este periodo", "en": "No data for this period", "zh": "该时段暂无数据" },
     "ordersChart": { "es": "Ordenes", "en": "Orders", "zh": "订单" },
     "thinner": { "es": "Thinner", "en": "Thinner", "zh": "稀释剂" },
     "chooseBranchTitle": { "es": "Elige sede desde el selector superior", "en": "Choose a branch from the top selector", "zh": "请从顶部选择器选择门店" },
     "chooseBranchGlobal": { "es": "En modo Vista global puedes usar el dashboard corporativo. Para registrar una OT o movimientos locales, selecciona una sede en la barra (rol Distribuidor).", "en": "In Global view use the corporate dashboard. To register a WO or local movements, select a branch (Distributor role).", "zh": "全局视图可使用企业仪表板。要登记工单或本地变动，请在栏中选择门店（分销商角色）。" },
+    "chooseBranchBitacora": { "es": "Para visualizar una Bitácora, selecciona un taller en especial desde el menú desplegable \"Seleccionar Taller\".", "en": "To view a Logbook, select a specific workshop from the \"Select shop\" dropdown.", "zh": "要查看日志，请从“选择车间”下拉菜单中选择具体车间。" },
     "chooseBranchNewOt": { "es": "Para crear una nueva OT debes seleccionar una sede activa cuando operas como Distribuidor.", "en": "To create a new WO select an active branch when operating as Distributor.", "zh": "作为分销商创建新工单须选择活跃门店。" }
   },
   "orders": {
@@ -383,14 +426,19 @@
     "noOrdersYet": { "es": "Aún no hay pedidos registrados.", "en": "No orders registered yet.", "zh": "尚无登记订单。" },
     "printReceiptAria": { "es": "Imprimir acuse de recibo {id}", "en": "Print receipt {id}", "zh": "打印回执 {id}" },
     "printReceiptTitle": { "es": "Imprimir acuse para recepción física", "en": "Print receipt for physical receiving", "zh": "打印实物收货回执" },
-    "warehouseViewTitle": { "es": "Vista de almacén (solo insumos)", "en": "Warehouse view (supplies only)", "zh": "仓储视图（仅耗材）" },
-    "warehouseViewSub": { "es": "No se muestran márgenes de venta al cliente ni reportes de utilidad: solo logística y costos de materiales para reposición.", "en": "Customer margins and profit reports are hidden: logistics and material replenishment costs only.", "zh": "不显示客户利润或盈利报告：仅物流与补货材料成本。" },
     "newOrderModalTitle": { "es": "Nuevo pedido de material", "en": "New material order", "zh": "新物料订单" },
     "newOrderModalSub": { "es": "Selecciona proveedor y productos. Todo se guardará como Pendiente.", "en": "Select supplier and products. All will be saved as Pending.", "zh": "选择供应商和产品。全部将保存为待定。" },
     "inStock": { "es": "{qty} {unit} en stock", "en": "{qty} {unit} in stock", "zh": "库存 {qty} {unit}" },
     "saveAndPrint": { "es": "Guardar e imprimir acuse", "en": "Save and print receipt", "zh": "保存并打印回执" },
     "saveOrder": { "es": "Guardar pedido", "en": "Save order", "zh": "保存订单" },
-    "etaPending": { "es": "Por confirmar", "en": "To be confirmed", "zh": "待确认" }
+    "etaPending": { "es": "Por confirmar", "en": "To be confirmed", "zh": "待确认" },
+    "receive": { "es": "Recibir", "en": "Receive", "zh": "收货" },
+    "receiveConfirm": { "es": "¿Confirmar recepción de mercancía e incrementar inventario?", "en": "Confirm goods receipt and increase inventory?", "zh": "确认收货并增加库存？" },
+    "receiveProcessing": { "es": "Procesando...", "en": "Processing...", "zh": "处理中..." },
+    "receiveCol": { "es": "Recepción", "en": "Receiving", "zh": "收货" },
+    "deleteOrder": { "es": "Eliminar", "en": "Delete", "zh": "删除" },
+    "deleteOrderConfirm": { "es": "¿Eliminar este pedido? No se modificará el inventario ni el listado de stock bajo.", "en": "Delete this order? Inventory and low-stock list will not change.", "zh": "删除此订单？不会影响库存或低库存列表。" },
+    "deleteOrderAria": { "es": "Eliminar pedido {id}", "en": "Delete order {id}", "zh": "删除订单 {id}" }
   },
   "formulas": {
     "title": { "es": "Fórmulas de Pintura", "en": "Paint Formulas", "zh": "油漆配方" },
@@ -428,6 +476,7 @@
   },
   "reports": {
     "generated": { "es": "Generado:", "en": "Generated:", "zh": "生成时间：" },
+    "scope": { "es": "Alcance:", "en": "Scope:", "zh": "范围：" },
     "period": { "es": "Periodo:", "en": "Period:", "zh": "期间：" },
     "corporateTitle": { "es": "Reporte Ejecutivo Corporativo", "en": "Corporate Executive Report", "zh": "企业执行报告" },
     "fullNetwork": { "es": "Red Completa", "en": "Full Network", "zh": "全网络" },
@@ -464,7 +513,94 @@
     "efficiencyIndex": { "es": "Índice eficiencia", "en": "Efficiency index", "zh": "效率指数" },
     "wastePct": { "es": "Merma %", "en": "Waste %", "zh": "损耗 %" },
     "branchFallback": { "es": "Sucursal", "en": "Branch", "zh": "门店" },
-    "otCol": { "es": "OT", "en": "WO", "zh": "工单" }
+    "otCol": { "es": "OT", "en": "WO", "zh": "工单" },
+    "gallery": {
+      "centerTitle": { "es": "Centro de Reportes", "en": "Reports Center", "zh": "报告中心" },
+      "centerIntro": {
+        "es": "Genere la vista previa al instante y exporte a PDF cuando esté listo. Alcance:",
+        "en": "Generate an instant preview and export to PDF when ready. Scope:",
+        "zh": "即时生成预览，准备好后导出 PDF。范围："
+      },
+      "brandLine": {
+        "es": "Análisis operativo Auto Paint Pro",
+        "en": "Auto Paint Pro operational analytics",
+        "zh": "Auto Paint Pro 运营分析"
+      },
+      "generate": { "es": "Generar", "en": "Generate", "zh": "生成" },
+      "generating": { "es": "Generando…", "en": "Generating…", "zh": "生成中…" },
+      "exportPdf": { "es": "Exportar PDF", "en": "Export PDF", "zh": "导出 PDF" },
+      "printPdfHint": {
+        "es": "Tras imprimir, cierre esta pestaña. Use «Guardar como PDF» en el diálogo de impresión.",
+        "en": "After printing, close this tab. Use «Save as PDF» in the print dialog.",
+        "zh": "打印后请关闭此标签页。在打印对话框中选择「另存为 PDF」。"
+      },
+      "previewLabel": { "es": "Vista previa", "en": "Preview", "zh": "预览" },
+      "from": { "es": "Desde", "en": "From", "zh": "从" },
+      "to": { "es": "Hasta", "en": "To", "zh": "至" },
+      "branchRequired": {
+        "es": "Seleccione una sede activa para habilitar los reportes.",
+        "en": "Select an active branch to enable reports.",
+        "zh": "请选择活跃门店以启用报告。"
+      },
+      "dateRangeError": {
+        "es": "La fecha inicial no puede ser posterior a la final.",
+        "en": "Start date cannot be after end date.",
+        "zh": "开始日期不能晚于结束日期。"
+      },
+      "loadError": {
+        "es": "No se pudo generar el reporte.",
+        "en": "Could not generate the report.",
+        "zh": "无法生成报告。"
+      },
+      "unitProfitability": {
+        "title": { "es": "Rentabilidad por Unidad", "en": "Profitability per Unit", "zh": "单位盈利能力" },
+        "description": {
+          "es": "OT cerradas con costo de sistema principal, complementarios y total por vehículo reparado.",
+          "en": "Closed WOs with main system, auxiliary and total cost per repaired vehicle.",
+          "zh": "已关闭工单：主系统、辅料及每车总成本。"
+        }
+      },
+      "staffEfficiency": {
+        "title": { "es": "Eficiencia de Personal", "en": "Staff Efficiency", "zh": "人员效率" },
+        "description": {
+          "es": "Comparativa por pintor: unidades trabajadas, gasto en pintura vs complementarios, merma y retrabajos.",
+          "en": "Per-painter comparison: units worked, paint vs auxiliary spend, waste and rework.",
+          "zh": "按喷漆工对比：完成台数、油漆与辅料支出、损耗与返工。"
+        }
+      },
+      "supplyTraceability": {
+        "title": { "es": "Trazabilidad de Insumos", "en": "Supply Traceability", "zh": "耗材追溯" },
+        "description": {
+          "es": "Desglose técnico de cada mezcla: fórmula, ratio, cantidad real y costo por línea.",
+          "en": "Technical breakdown per mix: formula, ratio, actual quantity and line cost.",
+          "zh": "每次调漆明细：配方、比例、实际用量及行成本。"
+        }
+      },
+      "wasteAudit": {
+        "title": { "es": "Auditoría y Mermas", "en": "Waste Audit", "zh": "损耗审计" },
+        "description": {
+          "es": "Análisis de desperdicio por mezcla: pintura preparada pero no aplicada y dinero perdido.",
+          "en": "Mix waste analysis: prepared but unused paint and money lost.",
+          "zh": "调漆损耗分析：已备未用油漆及损失金额。"
+        }
+      },
+      "reworkQuality": {
+        "title": { "es": "Control de Calidad e Índice de Retrabajo", "en": "Quality & Rework Index", "zh": "质量与返工指数" },
+        "description": {
+          "es": "Reporte de garantías: órdenes RETRABAJO y costo extra que representan para el taller.",
+          "en": "Warranty report: RETRABAJO orders and extra cost to the shop.",
+          "zh": "质保报告：返工工单及额外车间成本。"
+        }
+      },
+      "inventoryMovements": {
+        "title": { "es": "Movimientos de Almacén", "en": "Warehouse Movements", "zh": "仓库变动" },
+        "description": {
+          "es": "Entradas y salidas manuales para auditar quién ajustó material en inventario.",
+          "en": "Manual in/out history to audit who adjusted inventory.",
+          "zh": "手动出入库记录，审计库存调整人员。"
+        }
+      }
+    }
   },
   "months": {
     "Ene": { "es": "Ene", "en": "Jan", "zh": "1月" },

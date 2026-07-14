@@ -25,9 +25,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { AlertTriangle, Building2, CheckCircle2, ImageIcon, KeyRound, MapPin, Pencil, ShieldCheck, Trash2, Upload, UserX, Users } from "lucide-react"
+import { AlertTriangle, Building2, CheckCircle2, ImageIcon, KeyRound, Loader2, MapPin, Pencil, ShieldCheck, Trash2, Upload, UserX, Users } from "lucide-react"
 import type { OrgTeamMember, Workshop } from "@/lib/workshops-store"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react"
 import { useRouter } from "next/navigation"
 import { toast } from "@/hooks/use-toast"
 import { PIN_LENGTH, isValidPin } from "@/lib/auth-pin"
@@ -49,6 +49,8 @@ import {
 import { MAX_ACTIVE_WORKSHOPS, WORKSHOP_LIMIT_REACHED_MESSAGE } from "@/lib/workshop-limits"
 import { cn } from "@/lib/utils"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import * as TooltipPrimitive from "@radix-ui/react-tooltip"
 import { uploadOrganizationLogoAction, saveOrganizationBrandingAction } from "@/app/actions/branding"
 import { countActiveWorkshopsAction } from "@/app/actions/workshops"
 import { DEFAULT_PRIMARY_HEX } from "@/lib/brand-color"
@@ -62,6 +64,8 @@ import { clearPendingBranding } from "@/lib/pending-branding"
 import { buildOrganizationEmail, parseEmailUsername } from "@/lib/login-email"
 
 type PendingMemberDeactivate = { id: string; email: string }
+
+type RosterRoleFilter = "all" | "gerentes"
 
 const pressableBtnClass = cn(
   "font-semibold shadow-md border transition-all duration-150",
@@ -87,6 +91,23 @@ function RoleBadge({ role, label }: { role: UserRole; label: string }) {
     <Badge variant="outline" className={cn("text-[10px] border-primary/30 font-semibold", style.className)}>
       {label}
     </Badge>
+  )
+}
+
+function IconActionTooltip({
+  label,
+  children,
+}: {
+  label: string
+  children: ReactElement
+}) {
+  return (
+    <TooltipPrimitive.Root>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="top" sideOffset={6}>
+        {label}
+      </TooltipContent>
+    </TooltipPrimitive.Root>
   )
 }
 
@@ -124,28 +145,31 @@ function BentoWorkshopCard({
           </p>
         </div>
         <div className="flex shrink-0 gap-0.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 text-muted-foreground hover:text-primary border border-transparent hover:border-primary/30"
-            aria-label={`Editar taller ${branch.name}`}
-            onClick={onEdit}
-          >
-            <Pencil className="h-4 w-4" />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 text-muted-foreground hover:text-destructive border border-transparent hover:border-destructive/30"
-            aria-label={`Eliminar taller ${branch.name}`}
-            disabled={!canDelete}
-            title={canDelete ? "Eliminar taller" : "Debe existir al menos un taller"}
-            onClick={onDelete}
-          >
-            <Trash2 className="h-4 w-4" />
-          </Button>
+          <IconActionTooltip label="Editar taller">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 text-muted-foreground hover:text-primary border border-transparent hover:border-primary/30"
+              aria-label={`Editar taller ${branch.name}`}
+              onClick={onEdit}
+            >
+              <Pencil className="h-4 w-4" />
+            </Button>
+          </IconActionTooltip>
+          <IconActionTooltip label={canDelete ? "Eliminar taller" : "Debe existir al menos un taller"}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 text-muted-foreground hover:text-destructive border border-transparent hover:border-destructive/30"
+              aria-label={`Eliminar taller ${branch.name}`}
+              disabled={!canDelete}
+              onClick={onDelete}
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          </IconActionTooltip>
         </div>
       </div>
       <div className="border-t border-primary/15 pt-3">
@@ -419,6 +443,7 @@ export function SettingsView() {
   const [newBranchName, setNewBranchName] = useState("")
   const [newBranchCity, setNewBranchCity] = useState("")
   const [branchFeedback, setBranchFeedback] = useState<string | null>(null)
+  const [branchSubmitting, setBranchSubmitting] = useState(false)
   const [activeWorkshopCount, setActiveWorkshopCount] = useState(session.branches.length)
 
   const [newMemberName, setNewMemberName] = useState("")
@@ -441,6 +466,7 @@ export function SettingsView() {
   const [pendingMemberDeactivate, setPendingMemberDeactivate] = useState<PendingMemberDeactivate | null>(null)
   const [branchToDelete, setBranchToDelete] = useState<Workshop | null>(null)
   const [pinResetTarget, setPinResetTarget] = useState<OrgTeamMember | null>(null)
+  const [rosterRoleFilter, setRosterRoleFilter] = useState<RosterRoleFilter>("all")
 
   const canManageNetwork = can(session.role, "settings.network")
   const canManageLocalTeam = can(session.role, "users.manage_local_team")
@@ -460,6 +486,7 @@ export function SettingsView() {
     ADMINISTRADOR: "Administrador",
     BITACORISTA: "Bitacorista",
     PINTOR: "Pintor / Igualador",
+    VISOR: "Visor",
   }
 
   const workshopLimitReached = activeWorkshopCount >= MAX_ACTIVE_WORKSHOPS
@@ -519,6 +546,11 @@ export function SettingsView() {
     return rosterMembers.filter((member) => member.branchId === focusedBranchId)
   }, [rosterMembers, focusedBranchId])
 
+  const filteredRosterMembers = useMemo(() => {
+    if (rosterRoleFilter !== "gerentes") return contextRosterMembers
+    return contextRosterMembers.filter((member) => member.role === "GERENTE")
+  }, [contextRosterMembers, rosterRoleFilter])
+
   const effectiveNewMemberBranch = lockedTeamBranchId ?? focusedBranchId ?? newMemberBranch
 
   const membersByBranch = useMemo(() => {
@@ -564,26 +596,32 @@ export function SettingsView() {
 
   const handleCreateBranch = async () => {
     const workshopName = newBranchName.trim()
-    const result = await session.addBranch({ name: workshopName, cityLabel: newBranchCity })
-    if (!result.ok) {
-      setBranchFeedback(result.reason ?? "No fue posible crear el taller.")
-      toast({
-        variant: "destructive",
-        title: "Error al crear taller",
-        description: result.reason ?? "No fue posible crear el taller.",
-      })
-      return
-    }
-    setNewBranchName("")
-    setNewBranchCity("")
+    setBranchSubmitting(true)
     setBranchFeedback(null)
-    toast({
-      title: "Taller creado",
-      description: `Taller ${workshopName} creado con éxito.`,
-      className: "border-emerald-500/40 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-50",
-    })
-    await session.refreshBranches()
-    await refreshActiveWorkshopCount()
+    try {
+      const result = await session.addBranch({ name: workshopName, cityLabel: newBranchCity })
+      if (!result.ok) {
+        setBranchFeedback(result.reason ?? "No fue posible crear el taller.")
+        toast({
+          variant: "destructive",
+          title: "Error al crear taller",
+          description: result.reason ?? "No fue posible crear el taller.",
+        })
+        return
+      }
+      setNewBranchName("")
+      setNewBranchCity("")
+      setBranchFeedback(null)
+      toast({
+        title: "Taller creado",
+        description: `Taller ${workshopName} creado con éxito.`,
+        className: "border-emerald-500/40 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-50",
+      })
+      await session.refreshBranches()
+      await refreshActiveWorkshopCount()
+    } finally {
+      setBranchSubmitting(false)
+    }
   }
 
   const handleCreateMember = async () => {
@@ -603,36 +641,39 @@ export function SettingsView() {
 
     setMemberFeedback(null)
     setMemberSubmitting(true)
-    const result = await session.addTeamMember({
-      displayName,
-      email,
-      pin: newMemberPin,
-      role: newMemberRole,
-      branchId: effectiveNewMemberBranch,
-    })
-    setMemberSubmitting(false)
-
-    if (!result.ok) {
-      const message = result.reason ?? "No se pudo registrar el integrante."
-      setMemberFeedback({ type: "error", message })
-      toast({
-        variant: "destructive",
-        title: "Error al registrar",
-        description: message,
+    try {
+      const result = await session.addTeamMember({
+        displayName,
+        email,
+        pin: newMemberPin,
+        role: newMemberRole,
+        branchId: effectiveNewMemberBranch,
       })
-      return
-    }
 
-    setNewMemberName("")
-    setNewMemberUsername("")
-    setNewMemberPin("")
-    const successMessage = `${displayName} quedó registrado como ${roleLabel[newMemberRole]}.`
-    setMemberFeedback({ type: "success", message: successMessage })
-    toast({
-      title: "Integrante registrado",
-      description: successMessage,
-      className: "border-emerald-500/40 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-50",
-    })
+      if (!result.ok) {
+        const message = result.reason ?? "No se pudo registrar el integrante."
+        setMemberFeedback({ type: "error", message })
+        toast({
+          variant: "destructive",
+          title: "Error al registrar",
+          description: message,
+        })
+        return
+      }
+
+      setNewMemberName("")
+      setNewMemberUsername("")
+      setNewMemberPin("")
+      const successMessage = `${displayName} quedó registrado como ${roleLabel[newMemberRole]}.`
+      setMemberFeedback({ type: "success", message: successMessage })
+      toast({
+        title: "Integrante registrado",
+        description: successMessage,
+        className: "border-emerald-500/40 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-50",
+      })
+    } finally {
+      setMemberSubmitting(false)
+    }
   }
 
   const saveBranchDraft = async () => {
@@ -715,11 +756,47 @@ export function SettingsView() {
     await refreshActiveWorkshopCount()
   }
 
-  const teamRosterTable = (members: OrgTeamMember[], showManageActions: boolean) => (
+  const teamRosterTable = (
+    members: OrgTeamMember[],
+    showManageActions: boolean,
+    showRoleFilter = false
+  ) => (
     <div className="rounded-xl border border-primary/25 bg-muted/20 overflow-hidden">
-      <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider px-4 py-2 border-b border-border">
-        Cartera registrada ({members.length})
-      </p>
+      <div className="flex flex-col gap-2 border-b border-border px-4 py-2 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+          Cartera registrada ({members.length})
+        </p>
+        {showRoleFilter && (
+          <div
+            className="inline-flex rounded-lg border border-border bg-background p-0.5 self-start sm:self-auto"
+            role="tablist"
+            aria-label="Filtrar cartera por rol"
+          >
+            <Button
+              type="button"
+              role="tab"
+              aria-selected={rosterRoleFilter === "all"}
+              variant={rosterRoleFilter === "all" ? "secondary" : "ghost"}
+              size="sm"
+              className="h-7 px-3 text-xs"
+              onClick={() => setRosterRoleFilter("all")}
+            >
+              Todos
+            </Button>
+            <Button
+              type="button"
+              role="tab"
+              aria-selected={rosterRoleFilter === "gerentes"}
+              variant={rosterRoleFilter === "gerentes" ? "secondary" : "ghost"}
+              size="sm"
+              className="h-7 px-3 text-xs"
+              onClick={() => setRosterRoleFilter("gerentes")}
+            >
+              Gerentes
+            </Button>
+          </div>
+        )}
+      </div>
       {members.length === 0 ? (
         <p className="px-4 py-6 text-sm text-muted-foreground text-center">Sin registros</p>
       ) : (
@@ -749,45 +826,51 @@ export function SettingsView() {
                     <td className="px-4 py-2.5">
                       <div className="flex justify-end gap-0.5">
                         {canResetTeamPin && canResetUserPin(session.role, session.userId, session.personaHomeBranchId, member) && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8 text-muted-foreground hover:text-primary"
-                            aria-label={`Cambiar PIN de ${member.email}`}
-                            onClick={() => setPinResetTarget(member)}
-                          >
-                            <KeyRound className="h-4 w-4" />
-                          </Button>
+                          <IconActionTooltip label="Restablecer PIN">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-muted-foreground hover:text-primary"
+                              aria-label={`Cambiar PIN de ${member.email}`}
+                              onClick={() => setPinResetTarget(member)}
+                            >
+                              <KeyRound className="h-4 w-4" />
+                            </Button>
+                          </IconActionTooltip>
                         )}
                         {canEditTeamMember(member) && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                            aria-label={`Editar ${member.email}`}
-                            onClick={() => {
-                              setMemberFormError(null)
-                              setMemberDraft({ ...member })
-                            }}
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </Button>
+                          <IconActionTooltip label="Editar integrante">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                              aria-label={`Editar ${member.email}`}
+                              onClick={() => {
+                                setMemberFormError(null)
+                                setMemberDraft({ ...member })
+                              }}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </Button>
+                          </IconActionTooltip>
                         )}
                         {canDeactivateTeamMember(member) && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                            aria-label={`Desactivar ${member.email}`}
-                            onClick={() =>
-                              setPendingMemberDeactivate({ id: member.id, email: member.email })
-                            }
-                          >
-                            <UserX className="h-4 w-4" />
-                          </Button>
+                          <IconActionTooltip label="Desactivar integrante">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                              aria-label={`Desactivar ${member.email}`}
+                              onClick={() =>
+                                setPendingMemberDeactivate({ id: member.id, email: member.email })
+                              }
+                            >
+                              <UserX className="h-4 w-4" />
+                            </Button>
+                          </IconActionTooltip>
                         )}
                       </div>
                     </td>
@@ -803,6 +886,7 @@ export function SettingsView() {
 
   if (!canManageNetwork && !canManageAnyTeam && !canResetTeamPin) {
     return (
+      <TooltipProvider delayDuration={200}>
       <div className="p-4 md:p-6 space-y-4">
         <Card className="max-w-lg border-dashed">
           <CardContent className="py-8 text-center text-sm text-muted-foreground">
@@ -810,6 +894,7 @@ export function SettingsView() {
           </CardContent>
         </Card>
       </div>
+      </TooltipProvider>
     )
   }
 
@@ -907,7 +992,7 @@ export function SettingsView() {
               )}
             </div>
             <Button
-              className={pressablePrimaryBtnClass}
+              className={cn(pressablePrimaryBtnClass, "gap-2")}
               onClick={handleCreateMember}
               disabled={
                 memberSubmitting ||
@@ -917,8 +1002,16 @@ export function SettingsView() {
                 !effectiveNewMemberBranch ||
                 session.branches.length === 0
               }
+              aria-busy={memberSubmitting}
             >
-              {memberSubmitting ? "Registrando…" : "Registrar"}
+              {memberSubmitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                  Registrando…
+                </>
+              ) : (
+                "Registrar"
+              )}
             </Button>
             {session.branches.length === 0 && (
               <p className="text-xs text-muted-foreground">Cree al menos un taller antes de registrar integrantes.</p>
@@ -944,8 +1037,9 @@ export function SettingsView() {
         )}
         <div className={canManageAnyTeam ? "lg:col-span-7" : ""}>
           {teamRosterTable(
-            contextRosterMembers,
-            canManageAnyTeam || canResetTeamPin
+            filteredRosterMembers,
+            canManageAnyTeam || canResetTeamPin,
+            canManageNetwork
           )}
         </div>
       </CardContent>
@@ -1091,14 +1185,17 @@ export function SettingsView() {
 
   if (!canManageNetwork) {
     return (
+      <TooltipProvider delayDuration={200}>
       <div className="p-4 md:p-6 space-y-4">
         {teamWorkshopCard}
         {sharedDialogs}
       </div>
+      </TooltipProvider>
     )
   }
 
   return (
+    <TooltipProvider delayDuration={200}>
     <div className="p-4 md:p-6 space-y-4">
       <Tabs defaultValue="network" className="space-y-4">
         <TabsList className="grid w-full max-w-md grid-cols-2">
@@ -1150,11 +1247,24 @@ export function SettingsView() {
                     />
                   </div>
                   <Button
-                    className={pressablePrimaryBtnClass}
+                    className={cn(pressablePrimaryBtnClass, "gap-2")}
                     onClick={handleCreateBranch}
-                    disabled={workshopLimitReached || !newBranchName.trim() || !newBranchCity.trim()}
+                    disabled={
+                      branchSubmitting ||
+                      workshopLimitReached ||
+                      !newBranchName.trim() ||
+                      !newBranchCity.trim()
+                    }
+                    aria-busy={branchSubmitting}
                   >
-                    Crear taller
+                    {branchSubmitting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                        Creando taller…
+                      </>
+                    ) : (
+                      "Crear taller"
+                    )}
                   </Button>
                   {workshopLimitReached && (
                     <p className="text-xs text-amber-700 dark:text-amber-300 flex items-start gap-1">
@@ -1280,5 +1390,6 @@ export function SettingsView() {
 
       {sharedDialogs}
     </div>
+    </TooltipProvider>
   )
 }

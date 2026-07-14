@@ -12,6 +12,8 @@ import {
 import {
   LANGUAGE_STORAGE_KEY,
   languageToLocale,
+  DEFAULT_LANGUAGE,
+  normalizeLanguage,
   readStoredLanguage,
   translate,
   translateWithParams,
@@ -32,16 +34,16 @@ type LanguageContextValue = {
 const LanguageContext = createContext<LanguageContextValue | null>(null)
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
-  const [language, setLanguageState] = useState<Language>("es")
+  const [language, setLanguageState] = useState<Language>(DEFAULT_LANGUAGE)
   const [hydrated, setHydrated] = useState(false)
 
   useEffect(() => {
-    setLanguageState(readStoredLanguage())
+    setLanguageState(normalizeLanguage(readStoredLanguage()))
     setHydrated(true)
   }, [])
 
   const setLanguage = useCallback((lang: Language) => {
-    setLanguageState(lang)
+    setLanguageState(normalizeLanguage(lang))
     try {
       localStorage.setItem(LANGUAGE_STORAGE_KEY, lang)
     } catch {

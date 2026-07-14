@@ -1,6 +1,14 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { receivePurchaseOrderAction } from "@/app/actions/receive-purchase-order"
+import { deletePurchaseOrderAction } from "@/app/actions/delete-purchase-order"
+import { fetchInventoryItems, type InventoryItem } from "@/lib/inventory-store"
+import { createPurchaseOrder, fetchPurchaseOrders, type PurchaseOrder } from "@/lib/purchase-orders-store"
+import { can } from "@/lib/permissions"
+import { supabase } from "@/lib/supabase/client"
+import type { UserRole } from "@/lib/session-types"
+import { ACTION_PRESS_CLASS } from "@/lib/ui/action-button"
 import { cn } from "@/lib/utils"
 import { useSession } from "@/components/session-provider"
 import { useTranslation } from "@/components/language-context"
@@ -24,7 +32,9 @@ import {
   CheckCircle2,
   Clock,
   AlertTriangle,
+  Loader2,
   Printer,
+  Trash2,
 } from "lucide-react"
 
 type OrderStatus = "Pendiente" | "Enviado" | "Recibido"
@@ -38,49 +48,20 @@ interface LowStockMaterial {
   supplier: string
 }
 
-interface PurchaseOrder {
-  id: string
-  supplier: string
-  product: string
-  quantity: number
-  unit: string
-  status: OrderStatus
-  createdAt: string
-  eta: string
+const SUPPLIERS: string[] = []
+
+function resolveSupplierFromInventory(product: string, items: InventoryItem[]): string | null {
+  const key = product.trim().toLowerCase()
+  if (!key) return null
+  const match = items.find((item) => item.name.trim().toLowerCase() === key)
+  const supplier = match?.supplier?.trim()
+  return supplier || null
 }
 
-const LOW_STOCK: LowStockMaterial[] = [
-  { id: "m1", name: "Pintura base (Negro Profundo)", unit: "ml", quantity: 800, minStock: 2000, supplier: "ColorMax Pro" },
-  { id: "m2", name: "Barniz Satinado", unit: "ml", quantity: 400, minStock: 800, supplier: "Axalta" },
-  { id: "m3", name: "Lija Seco P800", unit: "pzas", quantity: 18, minStock: 30, supplier: "3M México" },
-  { id: "m4", name: "Masking Tape 2\"", unit: "rollos", quantity: 8, minStock: 15, supplier: "Tesa" },
-  { id: "m5", name: "Imprimación fosfatante", unit: "ml", quantity: 500, minStock: 600, supplier: "Sikkens" },
-]
-
-const SUPPLIERS = ["ColorMax Pro", "Axalta", "3M México", "Tesa", "Sikkens"]
-
-const INITIAL_ORDERS: PurchaseOrder[] = [
-  {
-    id: "PO-024",
-    supplier: "3M México",
-    product: "Lija Seco P800",
-    quantity: 40,
-    unit: "pzas",
-    status: "Pendiente",
-    createdAt: "18 jun 2024",
-    eta: "22 jun",
-  },
-  {
-    id: "PO-025",
-    supplier: "ColorMax Pro",
-    product: "Pintura base (Negro Profundo)",
-    quantity: 3000,
-    unit: "ml",
-    status: "Enviado",
-    createdAt: "16 jun 2024",
-    eta: "20 jun",
-  },
-]
+function withCurrentSupplier(order: PurchaseOrder, items: InventoryItem[]): PurchaseOrder {
+  const supplier = resolveSupplierFromInventory(order.product, items)
+  return supplier ? { ...order, supplier } : order
+}
 
 function escapeHtml(s: string) {
   return s
@@ -207,20 +188,50 @@ function NewOrderModal({
   onClose,
   onCreate,
   workshopLabel,
+  lowStock,
+  initialMaterialId,
 }: {
   open: boolean
   onClose: () => void
-  onCreate: (order: Omit<PurchaseOrder, "id" | "status" | "createdAt" | "eta">) => PurchaseOrder
+  onCreate: (order: Omit<PurchaseOrder, "id" | "status" | "createdAt" | "eta">) => Promise<PurchaseOrder>
   workshopLabel: string
+  lowStock: LowStockMaterial[]
+  initialMaterialId?: string
 }) {
   const { t, tParams, formatNumber, language } = useTranslation()
-  const [supplier, setSupplier] = useState(SUPPLIERS[0])
-  const [materialId, setMaterialId] = useState(LOW_STOCK[0]?.id ?? "")
+
+  const resolveMaterialId = (preferredId?: string) => {
+    if (preferredId && lowStock.some((item) => item.id === preferredId)) return preferredId
+    return lowStock[0]?.id ?? ""
+  }
+
+  const [supplier, setSupplier] = useState("")
+  const [materialId, setMaterialId] = useState(() => resolveMaterialId(initialMaterialId))
   const [qty, setQty] = useState<number>(0)
 
-  if (!open) return null
+  useEffect(() => {
+    if (!open || lowStock.length === 0) return
+    const nextId = resolveMaterialId(initialMaterialId)
+    const nextMaterial = lowStock.find((item) => item.id === nextId) ?? lowStock[0]
+    if (!nextMaterial) return
+    setMaterialId(nextMaterial.id)
+    setSupplier(nextMaterial.supplier || SUPPLIERS[0] || "")
+    setQty(0)
+  }, [open, initialMaterialId, lowStock])
 
-  const material = LOW_STOCK.find((m) => m.id === materialId) ?? LOW_STOCK[0]
+  if (!open) return null
+  if (lowStock.length === 0) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div className="bg-card border rounded-xl p-6 max-w-sm text-center space-y-3">
+          <p className="text-sm text-muted-foreground">No hay materiales en bajo stock para pedir.</p>
+          <Button onClick={onClose}>{t("buttons.close")}</Button>
+        </div>
+      </div>
+    )
+  }
+
+  const material = lowStock.find((m) => m.id === materialId) ?? lowStock[0]!
 
   const buildPayload = (): Omit<PurchaseOrder, "id" | "status" | "createdAt" | "eta"> | null => {
     if (!material) return null
@@ -233,18 +244,18 @@ function NewOrderModal({
     }
   }
 
-  const handleSave = () => {
+  const handleSave = async () => {
     const payload = buildPayload()
     if (!payload) return
-    onCreate(payload)
+    await onCreate(payload)
     onClose()
   }
 
-  const handleSaveAndPrint = (workshopLabel: string) => {
+  const handleSaveAndPrint = async (label: string) => {
     const payload = buildPayload()
     if (!payload) return
-    const created = onCreate(payload)
-    printPurchaseOrderReceipt(created, workshopLabel, language)
+    const created = await onCreate(payload)
+    printPurchaseOrderReceipt(created, label, language)
     onClose()
   }
 
@@ -277,10 +288,16 @@ function NewOrderModal({
             <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("orders.productCol")}</Label>
             <select
               value={materialId}
-              onChange={(e) => setMaterialId(e.target.value)}
+              onChange={(e) => {
+                const nextId = e.target.value
+                setMaterialId(nextId)
+                const nextMaterial = lowStock.find((item) => item.id === nextId)
+                if (nextMaterial?.supplier) setSupplier(nextMaterial.supplier)
+                setQty(0)
+              }}
               className="w-full h-9 rounded-md border border-border bg-secondary text-sm px-3 focus:outline-none focus:ring-2 focus:ring-primary/40"
             >
-              {LOW_STOCK.map((m) => (
+              {lowStock.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name} — {tParams("orders.inStock", { qty: formatNumber(m.quantity), unit: m.unit })}
                 </option>
@@ -324,35 +341,143 @@ function NewOrderModal({
   )
 }
 
-export function OrdersView({ supplyChainOnly = false }: { supplyChainOnly?: boolean }) {
+export function OrdersView({
+  organizationId,
+  workshopId,
+  workshopLabel,
+  userRole,
+}: {
+  organizationId: string
+  workshopId: string
+  workshopLabel: string
+  userRole: UserRole
+}) {
   const session = useSession()
-  const { t, tParams, formatNumber, locale, language } = useTranslation()
-  const workshopLabel = session.displayBranchName
+  const { t, tParams, formatNumber, language } = useTranslation()
   const [search, setSearch] = useState("")
-  const [orders, setOrders] = useState<PurchaseOrder[]>(INITIAL_ORDERS)
+  const [orders, setOrders] = useState<PurchaseOrder[]>([])
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([])
+  const [lowStock, setLowStock] = useState<LowStockMaterial[]>([])
   const [modalOpen, setModalOpen] = useState(false)
+  const [modalMaterialId, setModalMaterialId] = useState<string | undefined>()
+  const [receivingOrderId, setReceivingOrderId] = useState<string | null>(null)
+  const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null)
 
-  const filteredMaterials = LOW_STOCK.filter((m) => {
+  const canReceivePurchase = can(userRole, "orders.receive_purchase")
+  const canManageOrders = can(userRole, "orders.manage") || canReceivePurchase
+
+  const applyInventorySnapshot = useCallback((items: InventoryItem[]) => {
+    setInventoryItems(items)
+    const atRisk = items
+      .filter((i) => i.minStock > 0 && i.quantity / i.minStock <= 1)
+      .map((i) => ({
+        id: i.id,
+        name: i.name,
+        unit: i.unit,
+        quantity: i.quantity,
+        minStock: i.minStock,
+        supplier: i.supplier,
+      }))
+    setLowStock(atRisk)
+    const suppliers = Array.from(new Set(items.map((i) => i.supplier).filter(Boolean)))
+    if (suppliers.length) SUPPLIERS.splice(0, SUPPLIERS.length, ...suppliers)
+  }, [])
+
+  const reloadInventorySnapshot = useCallback(async () => {
+    const items = await fetchInventoryItems(organizationId, workshopId)
+    applyInventorySnapshot(items)
+  }, [organizationId, workshopId, applyInventorySnapshot])
+
+  useEffect(() => {
+    fetchInventoryItems(organizationId, workshopId)
+      .then(applyInventorySnapshot)
+      .catch(() => {
+        setInventoryItems([])
+        setLowStock([])
+      })
+    fetchPurchaseOrders(organizationId, workshopId)
+      .then(setOrders)
+      .catch(() => setOrders([]))
+  }, [organizationId, workshopId, applyInventorySnapshot])
+
+  const ordersWithCurrentSupplier = useMemo(
+    () => orders.map((order) => withCurrentSupplier(order, inventoryItems)),
+    [orders, inventoryItems]
+  )
+
+  const filteredMaterials = lowStock.filter((m) => {
     const q = search.toLowerCase()
     return m.name.toLowerCase().includes(q) || m.supplier.toLowerCase().includes(q)
   })
 
-  const createOrder = (
+  const createOrder = async (
     base: Omit<PurchaseOrder, "id" | "status" | "createdAt" | "eta">
-  ): PurchaseOrder => {
-    const nextIndex = orders.length + 24
-    const id = `PO-${String(nextIndex).padStart(3, "0")}`
-    const today = new Date().toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })
-    const eta = t("orders.etaPending")
-    const row: PurchaseOrder = {
-      id,
-      status: "Pendiente",
-      createdAt: today,
-      eta,
-      ...base,
-    }
+  ): Promise<PurchaseOrder> => {
+    const row = await createPurchaseOrder(
+      organizationId,
+      workshopId,
+      { ...base, status: "Pendiente" },
+      session.userId
+    )
     setOrders((prev) => [row, ...prev])
     return row
+  }
+
+  const handleReceiveOrder = async (order: PurchaseOrder) => {
+    if (receivingOrderId || !canReceivePurchase) return
+    if (order.status !== "Pendiente" && order.status !== "Enviado") return
+    if (!window.confirm(t("orders.receiveConfirm"))) return
+
+    setReceivingOrderId(order.id)
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const accessToken = sessionData.session?.access_token
+      if (!accessToken) {
+        throw new Error("Sesión expirada. Vuelva a iniciar sesión.")
+      }
+
+      const result = await receivePurchaseOrderAction(accessToken, order.id)
+      if (!result.ok) {
+        throw new Error(result.error)
+      }
+
+      const [nextOrders] = await Promise.all([
+        fetchPurchaseOrders(organizationId, workshopId),
+        reloadInventorySnapshot(),
+      ])
+      setOrders(nextOrders)
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "No se pudo recibir el pedido.")
+    } finally {
+      setReceivingOrderId(null)
+    }
+  }
+
+  const handleDeleteOrder = async (order: PurchaseOrder) => {
+    if (deletingOrderId || receivingOrderId || !canManageOrders) return
+    if (order.status === "Recibido") return
+    if (order.status !== "Pendiente" && order.status !== "Enviado") return
+    if (!window.confirm(t("orders.deleteOrderConfirm"))) return
+
+    setDeletingOrderId(order.id)
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const accessToken = sessionData.session?.access_token
+      if (!accessToken) {
+        throw new Error("Sesión expirada. Vuelva a iniciar sesión.")
+      }
+
+      const result = await deletePurchaseOrderAction(accessToken, order.id)
+      if (!result.ok) {
+        throw new Error(result.error)
+      }
+
+      setOrders((prev) => prev.filter((row) => row.id !== order.id))
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "No se pudo eliminar el pedido.")
+    } finally {
+      setDeletingOrderId(null)
+    }
   }
 
   const statusConfig = useMemo<
@@ -383,14 +508,6 @@ export function OrdersView({ supplyChainOnly = false }: { supplyChainOnly?: bool
 
   return (
     <div className="p-3 sm:p-4 lg:p-6 space-y-5 sm:space-y-6 max-w-[100vw] overflow-x-hidden">
-      {supplyChainOnly && (
-        <Card className="border-amber-300/60 bg-amber-50/70 dark:bg-amber-950/25">
-          <CardContent className="pt-4 text-sm text-amber-950 dark:text-amber-100">
-            <p className="font-semibold">{t("orders.warehouseViewTitle")}</p>
-            <p className="text-muted-foreground mt-1">{t("orders.warehouseViewSub")}</p>
-          </CardContent>
-        </Card>
-      )}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-foreground">{t("orders.title")}</h2>
@@ -398,7 +515,10 @@ export function OrdersView({ supplyChainOnly = false }: { supplyChainOnly?: bool
         </div>
         <Button
           className="bg-primary text-primary-foreground hover:bg-primary/90 self-start sm:self-auto"
-          onClick={() => setModalOpen(true)}
+          onClick={() => {
+            setModalMaterialId(undefined)
+            setModalOpen(true)
+          }}
         >
           <Plus className="w-4 h-4 mr-2" />
           {t("orders.newOrder")}
@@ -415,7 +535,7 @@ export function OrdersView({ supplyChainOnly = false }: { supplyChainOnly?: bool
             <p className="text-xs text-muted-foreground mt-0.5">{t("orders.lowStockSub")}</p>
           </div>
           <Badge variant="outline" className="text-[11px] border-amber-300 bg-amber-50 text-amber-700">
-            {tParams("orders.materialsAtRisk", { count: LOW_STOCK.length })}
+            {tParams("orders.materialsAtRisk", { count: lowStock.length })}
           </Badge>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -487,8 +607,8 @@ export function OrdersView({ supplyChainOnly = false }: { supplyChainOnly?: bool
                             variant="outline"
                             className="text-xs"
                             onClick={() => {
+                              setModalMaterialId(m.id)
                               setModalOpen(true)
-                              setSearch(m.name)
                             }}
                           >
                             {t("orders.createOrder")}
@@ -519,13 +639,13 @@ export function OrdersView({ supplyChainOnly = false }: { supplyChainOnly?: bool
             <p className="text-xs text-muted-foreground mt-0.5">{t("orders.recentSub")}</p>
           </div>
           <Badge variant="outline" className="text-[11px]">
-            {tParams("orders.ordersCount", { count: orders.length })}
+            {tParams("orders.ordersCount", { count: ordersWithCurrentSupplier.length })}
           </Badge>
         </CardHeader>
         <CardContent className="space-y-2">
           <div className="rounded-xl border border-border overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-sm min-w-[720px]">
+              <table className="w-full text-sm min-w-[860px]">
                 <thead>
                   <tr className="border-b border-border bg-secondary/60">
                     <th className="text-left px-4 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
@@ -549,13 +669,21 @@ export function OrdersView({ supplyChainOnly = false }: { supplyChainOnly?: bool
                     <th className="text-right px-4 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                       {t("orders.etaCol")}
                     </th>
-                    <th className="text-center px-4 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider w-[100px]">
+                    <th className="text-center px-4 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider w-[120px]">
+                      {t("orders.receiveCol")}
+                    </th>
+                    <th className="text-center px-4 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider w-[72px]">
                       {t("orders.receiptCol")}
                     </th>
+                    {canManageOrders && (
+                      <th className="text-center px-4 py-2.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider w-[56px]">
+                        {t("buttons.delete")}
+                      </th>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
-                  {orders.map((o, i) => {
+                  {ordersWithCurrentSupplier.map((o, i) => {
                     const cfg = statusConfig[o.status]
                     const Icon = cfg.icon
                     return (
@@ -596,6 +724,34 @@ export function OrdersView({ supplyChainOnly = false }: { supplyChainOnly?: bool
                           {o.eta}
                         </td>
                         <td className="px-4 py-2.5 text-center">
+                          {canReceivePurchase &&
+                          (o.status === "Pendiente" || o.status === "Enviado") ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={receivingOrderId !== null}
+                              className={cn(
+                                "h-8 min-w-[5.5rem] text-xs font-semibold",
+                                ACTION_PRESS_CLASS,
+                                receivingOrderId === o.id && "pointer-events-none opacity-80"
+                              )}
+                              onClick={() => void handleReceiveOrder(o)}
+                            >
+                              {receivingOrderId === o.id ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  {t("orders.receiveProcessing")}
+                                </span>
+                              ) : (
+                                t("orders.receive")
+                              )}
+                            </Button>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-center">
                           <Button
                             type="button"
                             variant="ghost"
@@ -608,13 +764,41 @@ export function OrdersView({ supplyChainOnly = false }: { supplyChainOnly?: bool
                             <Printer className="h-4 w-4" />
                           </Button>
                         </td>
+                        {canManageOrders && (
+                          <td className="px-4 py-2.5 text-center">
+                            {(o.status === "Pendiente" || o.status === "Enviado") ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                disabled={deletingOrderId !== null || receivingOrderId !== null}
+                                className={cn(
+                                  "h-8 w-8 text-muted-foreground hover:text-destructive",
+                                  ACTION_PRESS_CLASS,
+                                  deletingOrderId === o.id && "pointer-events-none opacity-80"
+                                )}
+                                aria-label={tParams("orders.deleteOrderAria", { id: o.id })}
+                                title={t("orders.deleteOrder")}
+                                onClick={() => void handleDeleteOrder(o)}
+                              >
+                                {deletingOrderId === o.id ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-4 w-4" />
+                                )}
+                              </Button>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            )}
+                          </td>
+                        )}
                       </tr>
                     )
                   })}
                 </tbody>
               </table>
             </div>
-            {orders.length === 0 && (
+            {ordersWithCurrentSupplier.length === 0 && (
               <div className="py-10 text-center text-sm text-muted-foreground">
                 {t("orders.noOrdersYet")}
               </div>
@@ -625,9 +809,14 @@ export function OrdersView({ supplyChainOnly = false }: { supplyChainOnly?: bool
 
       <NewOrderModal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          setModalOpen(false)
+          setModalMaterialId(undefined)
+        }}
         onCreate={createOrder}
         workshopLabel={workshopLabel}
+        lowStock={lowStock}
+        initialMaterialId={modalMaterialId}
       />
     </div>
   )

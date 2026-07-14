@@ -30,6 +30,13 @@ const SEEDS: DistributorSeed[] = [
     displayName: "Sotelo Hersot",
     pin: "123456",
   },
+  {
+    orgName: "Yatu China Demo",
+    slug: "yatu-china-demo",
+    email: "yatu@yatu.com",
+    displayName: "Yatu Distribuidor",
+    pin: "123456",
+  },
 ]
 
 function loadEnvLocal() {
@@ -128,27 +135,108 @@ async function ensureOrganization(admin: SupabaseClient, seed: DistributorSeed) 
   return { orgId: created.id as string, created: true }
 }
 
+async function removeOrphanProfilesByEmail(admin: SupabaseClient, email: string) {
+  const normalized = email.trim().toLowerCase()
+  const { data: rows, error } = await admin
+    .from("profiles")
+    .select("id, email, organization_id")
+    .ilike("email", normalized)
+
+  if (error) {
+    throw new Error(`No se pudieron buscar perfiles huérfanos de ${email}: ${error.message}`)
+  }
+
+  let removed = 0
+  for (const row of rows ?? []) {
+    const { data: authUser, error: authError } = await admin.auth.admin.getUserById(row.id)
+    const authMissing = Boolean(authError) || !authUser.user?.id
+
+    if (!authMissing) continue
+
+    const { error: deleteError } = await admin.from("profiles").delete().eq("id", row.id)
+    if (deleteError) {
+      throw new Error(
+        `No se pudo eliminar perfil huérfano ${row.id} (${email}): ${deleteError.message}`
+      )
+    }
+    removed += 1
+    console.log(`  Limpieza: perfil huérfano eliminado id=${row.id} (sin fila en Auth)`)
+  }
+
+  return removed
+}
+
+async function purgeGhostAuthEmail(admin: SupabaseClient, email: string): Promise<boolean> {
+  const { data, error } = await admin.rpc("purge_ghost_auth_email", { p_email: email })
+  if (error) {
+    if (/could not find the function|PGRST202|404/i.test(error.message ?? "")) {
+      return false
+    }
+    throw new Error(`No se pudo purgar Auth fantasma de ${email}: ${error.message}`)
+  }
+  const deleted = Number((data as { deleted?: number } | null)?.deleted ?? 0)
+  if (deleted > 0) {
+    console.log(`  Limpieza: Auth fantasma purgado para ${email} (filas=${deleted})`)
+  }
+  return true
+}
+
+async function createAuthUser(
+  admin: SupabaseClient,
+  seed: DistributorSeed
+): Promise<{ userId: string; authCreated: true }> {
+  const { data, error } = await admin.auth.admin.createUser({
+    email: seed.email,
+    password: seed.pin,
+    email_confirm: true,
+    user_metadata: {
+      display_name: seed.displayName,
+      role: "DISTRIBUIDOR",
+    },
+    app_metadata: {
+      provider: "email",
+      providers: ["email"],
+    },
+  })
+
+  if (error || !data.user?.id) {
+    throw new Error(`No se pudo crear usuario Auth ${seed.email}: ${error?.message ?? "sin id"}`)
+  }
+
+  return { userId: data.user.id, authCreated: true }
+}
+
 async function ensureDistributorUser(admin: SupabaseClient, seed: DistributorSeed, orgId: string) {
   let userId = await findAuthUserIdByEmail(admin, seed.email)
   let authCreated = false
 
+  // SQL manual suele dejar profiles sin auth.users; eso rompe createUser (error 500).
+  await removeOrphanProfilesByEmail(admin, seed.email)
+
   if (!userId) {
-    const { data, error } = await admin.auth.admin.createUser({
-      email: seed.email,
-      password: seed.pin,
-      email_confirm: true,
-      user_metadata: {
-        display_name: seed.displayName,
-        role: "DISTRIBUIDOR",
-      },
-    })
+    // Filas insertadas a mano en auth.users no salen en listUsers pero bloquean el email (23505).
+    const purgeReady = await purgeGhostAuthEmail(admin, seed.email)
 
-    if (error || !data.user?.id) {
-      throw new Error(`No se pudo crear usuario Auth ${seed.email}: ${error?.message ?? "sin id"}`)
+    try {
+      const created = await createAuthUser(admin, seed)
+      userId = created.userId
+      authCreated = true
+    } catch (firstError) {
+      if (!purgeReady) {
+        throw new Error(
+          `${firstError instanceof Error ? firstError.message : String(firstError)}\n` +
+            `  → Hay un usuario fantasma en auth.users para ${seed.email} invisible a la Admin API.\n` +
+            `  → Ejecute en Supabase SQL Editor: scripts/sql/purge-yatu-ghost-auth.sql\n` +
+            `  → Luego vuelva a correr este script.`
+        )
+      }
+
+      // Reintento tras purga RPC (por si la fila apareció entre medias)
+      await purgeGhostAuthEmail(admin, seed.email)
+      const created = await createAuthUser(admin, seed)
+      userId = created.userId
+      authCreated = true
     }
-
-    userId = data.user.id
-    authCreated = true
   } else {
     const { error: updateAuthError } = await admin.auth.admin.updateUserById(userId, {
       password: seed.pin,
@@ -156,6 +244,10 @@ async function ensureDistributorUser(admin: SupabaseClient, seed: DistributorSee
       user_metadata: {
         display_name: seed.displayName,
         role: "DISTRIBUIDOR",
+      },
+      app_metadata: {
+        provider: "email",
+        providers: ["email"],
       },
     })
     if (updateAuthError) {

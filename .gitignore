@@ -22,3 +22,4 @@ node_modules
 /blob-report/
 /playwright/.cache/
 /tests/.auth/
+/tests/.auth/rbac-credentials.json

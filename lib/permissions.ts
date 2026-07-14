@@ -149,7 +149,20 @@ const ROLE_MATRIX: Record<UserRole, AppPermission[]> = {
     "bitacora.edit_mix",
     "bitacora.edit_processives",
     "bitacora.evidence",
+    "bitacora.see_costs",
     "formulas.view",
+  ],
+  VISOR: [
+    "sidebar.profile",
+    "sidebar.bitacora",
+    "sidebar.reports",
+    "bitacora.audit_readonly",
+    "bitacora.see_costs",
+    "reports.cost_vehicle",
+    "reports.painter_performance",
+    "reports.mixed_products",
+    "reports.waste_audit",
+    "reports.rework_quality",
   ],
 }
 
@@ -166,9 +179,10 @@ export function accessRestrictedRolesLabel(view: ActiveView): string {
     inventory: "Administrador (edición) o Distribuidor (consulta)",
     orders: "Administrador, Gerente o Distribuidor",
     formulas: "Distribuidor, Gerente, Bitacorista o Pintor (no Almacén)",
-    bitacora: "Distribuidor o Gerente (consulta), Bitacorista (captura) o Pintor (asignadas)",
+    bitacora:
+      "Distribuidor/Gerente/Visor (consulta), Bitacorista (captura) o Pintor (asignadas)",
     profile: "Todos los usuarios autenticados",
-    reportes: "Distribuidor, Gerente o Administrador (según reporte)",
+    reportes: "Distribuidor, Gerente, Visor o Administrador (según reporte)",
   }
   return map[view]
 }

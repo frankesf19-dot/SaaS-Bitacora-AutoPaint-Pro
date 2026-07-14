@@ -9,6 +9,7 @@ export const LANGUAGES: Array<{ code: Language; label: string; flag: string }> =
 ]
 
 export const LANGUAGE_STORAGE_KEY = "yatu-language"
+export const DEFAULT_LANGUAGE: Language = "es"
 
 type TranslationLeaf = Record<Language, string>
 
@@ -22,23 +23,31 @@ function isTranslationLeaf(value: unknown): value is TranslationLeaf {
   )
 }
 
+/** Garantiza un idioma válido; nunca devuelve null/undefined. */
+export function normalizeLanguage(value: unknown): Language {
+  if (typeof value === "string" && isLanguage(value)) return value
+  return DEFAULT_LANGUAGE
+}
+
 /** Claves con notación por puntos, p. ej. `menu.dashboard` */
 export function translate(key: string, language: Language): string {
-  const parts = key.split(".")
+  const lang = normalizeLanguage(language)
+  const parts = (key || "").split(".")
   let node: unknown = translations
 
   for (const part of parts) {
-    if (typeof node !== "object" || node === null || !(part in node)) {
-      return key
+    if (!part || typeof node !== "object" || node === null || !(part in node)) {
+      return key || ""
     }
     node = (node as Record<string, unknown>)[part]
   }
 
   if (!isTranslationLeaf(node)) {
-    return key
+    return key || ""
   }
 
-  return node[language] ?? node.es
+  const text = node[lang] ?? node.es
+  return typeof text === "string" ? text : key || ""
 }
 
 /** Sustituye `{nombre}` en plantillas traducidas */
@@ -48,8 +57,9 @@ export function translateWithParams(
   params: Record<string, string | number>
 ): string {
   let text = translate(key, language)
-  for (const [name, value] of Object.entries(params)) {
-    text = text.replace(new RegExp(`\\{${name}\\}`, "g"), String(value))
+  if (typeof text !== "string") text = key || ""
+  for (const [name, value] of Object.entries(params ?? {})) {
+    text = text.replace(new RegExp(`\\{${name}\\}`, "g"), String(value ?? ""))
   }
   return text
 }
@@ -60,7 +70,8 @@ export function isLanguage(value: string): value is Language {
 
 /** Locale BCP-47 para fechas y números (moneda siempre con prefijo $) */
 export function languageToLocale(language: Language): string {
-  switch (language) {
+  const lang = normalizeLanguage(language)
+  switch (lang) {
     case "en":
       return "en-US"
     case "zh":
@@ -71,12 +82,18 @@ export function languageToLocale(language: Language): string {
 }
 
 export function readStoredLanguage(): Language {
-  if (typeof window === "undefined") return "es"
+  if (typeof window === "undefined") return DEFAULT_LANGUAGE
   try {
     const stored = localStorage.getItem(LANGUAGE_STORAGE_KEY)
     if (stored && isLanguage(stored)) return stored
   } catch {
     /* ignore */
   }
-  return "es"
+  try {
+    const browserLang = navigator.language?.split("-")[0]
+    if (browserLang && isLanguage(browserLang)) return browserLang
+  } catch {
+    /* ignore */
+  }
+  return DEFAULT_LANGUAGE
 }

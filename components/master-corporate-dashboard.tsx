@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react"
 import type { AppSession } from "@/components/session-provider"
 import { fetchInventoryItems, type InventoryItem } from "@/lib/inventory-store"
-import { fetchWorkOrders, type SavedWorkOrder } from "@/lib/work-orders-store"
+import { fetchWorkOrders, fetchWasteLogs, type SavedWorkOrder } from "@/lib/work-orders-store"
 import { useTranslation } from "@/components/language-context"
 import { formatPercent } from "@/lib/format"
 import { safeNumber, safePercent } from "@/lib/analytics-safe"
@@ -15,6 +15,8 @@ import { DashboardPeriodFilters } from "@/components/dashboard-period-filters"
 import { LeakEfficiencyCard } from "@/components/leak-efficiency-card"
 import {
   filterOrdersInPeriod,
+  getMonthWeekOptions,
+  getPeriodDateRange,
   groupOrdersByMonth,
   monthIndexFromAbbrev,
   MONTH_ORDER,
@@ -31,6 +33,7 @@ import {
   type PeriodFilter,
 } from "@/lib/dashboard-period"
 import { isRevenueOrder } from "@/lib/supply-types"
+import { computeBranchEfficiencyFromPeriodData } from "@/lib/workshop-efficiency"
 import { can } from "@/lib/permissions"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -51,7 +54,20 @@ import {
   Tooltip,
   XAxis,
   YAxis,
+  Rectangle,
 } from "recharts"
+
+function EfficiencyRankingBarShape(props: {
+  payload?: { eficiencia: number | null }
+  x?: number
+  y?: number
+  width?: number
+  height?: number
+  fill?: string
+}) {
+  if (props.payload?.eficiencia == null || !props.width || props.width <= 0) return null
+  return <Rectangle {...props} radius={[0, 4, 4, 0]} />
+}
 
 type CorporateMetric = "utilidad" | "ingresos" | "margenPct"
 
@@ -91,10 +107,14 @@ export function MasterCorporateDashboard({
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>("month")
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear())
   const [selectedMonth, setSelectedMonth] = useState<string>(monthAbbrevFromIndex(new Date().getMonth()))
+  const [selectedWeekId, setSelectedWeekId] = useState<string>("w1")
   const [clientNow, setClientNow] = useState<{ year: number; month: number; day: number } | null>(null)
   const [isHydrated, setIsHydrated] = useState(false)
   const [ordersByBranch, setOrdersByBranch] = useState<Record<string, SavedWorkOrder[]>>({})
   const [inventoryByBranch, setInventoryByBranch] = useState<Record<string, InventoryItem[]>>({})
+  const [wasteLogsByBranch, setWasteLogsByBranch] = useState<
+    Record<string, Array<{ job_order_id: string; theoretical: number; real_amount: number; created_at: string }>>
+  >({})
   const selectedMonthIdx = monthIndexFromAbbrev(selectedMonth)
 
   useEffect(() => {
@@ -107,14 +127,30 @@ export function MasterCorporateDashboard({
       const invEntries = await Promise.all(
         branches.map(async (b) => [b.id, await fetchInventoryItems(session.organizationId, b.id)] as const)
       )
+      const wasteEntries = await Promise.all(
+        branches.map(async (b) => {
+          const logs = await fetchWasteLogs(session.organizationId, b.id)
+          return [
+            b.id,
+            logs.map((log) => ({
+              job_order_id: log.orderId,
+              theoretical: log.theoretical,
+              real_amount: log.real,
+              created_at: log.createdAt,
+            })),
+          ] as const
+        })
+      )
       if (!cancelled) {
         setOrdersByBranch(Object.fromEntries(ordersEntries))
         setInventoryByBranch(Object.fromEntries(invEntries))
+        setWasteLogsByBranch(Object.fromEntries(wasteEntries))
       }
     })().catch(() => {
       if (!cancelled) {
         setOrdersByBranch({})
         setInventoryByBranch({})
+        setWasteLogsByBranch({})
       }
     })
     return () => {
@@ -145,6 +181,28 @@ export function MasterCorporateDashboard({
 
   const emptyPeriodMessage = t("dashboard.noDataForPeriod")
 
+  const weekOptions = useMemo(() => {
+    const monthIdx =
+      periodFilter === "month" ? monthIndexFromAbbrev(selectedMonth) : selectedMonthIdx
+    const cutoffDay =
+      clientNow && selectedYear === clientNow.year && monthIdx === clientNow.month
+        ? clientNow.day
+        : undefined
+    return getMonthWeekOptions(selectedYear, monthIdx, cutoffDay)
+  }, [periodFilter, selectedYear, selectedMonth, selectedMonthIdx, clientNow])
+
+  const selectedWeek = useMemo(
+    () => weekOptions.find((w) => w.id === selectedWeekId) ?? weekOptions[weekOptions.length - 1] ?? null,
+    [weekOptions, selectedWeekId]
+  )
+
+  useEffect(() => {
+    if (weekOptions.length === 0) return
+    if (!weekOptions.some((w) => w.id === selectedWeekId)) {
+      setSelectedWeekId(weekOptions[weekOptions.length - 1]!.id)
+    }
+  }, [weekOptions, selectedWeekId])
+
   const periodOrdersByBranch = useMemo(() => {
     const out: Record<string, SavedWorkOrder[]> = {}
     const monthIdx = monthIndexFromAbbrev(selectedMonth)
@@ -153,28 +211,41 @@ export function MasterCorporateDashboard({
       out[b.id] = filterOrdersInPeriod(all, periodFilter, {
         year: selectedYear,
         monthIdx,
-        narrowMonthInYear: periodFilter === "year",
+        week: selectedWeek,
       })
     }
     return out
-  }, [branchScope, ordersByBranch, periodFilter, selectedYear, selectedMonth])
+  }, [branchScope, ordersByBranch, periodFilter, selectedYear, selectedMonth, selectedWeek])
+
+  const periodDateRange = useMemo(
+    () =>
+      getPeriodDateRange(periodFilter, {
+        year: selectedYear,
+        monthIdx: monthIndexFromAbbrev(selectedMonth),
+        week: selectedWeek,
+      }),
+    [periodFilter, selectedYear, selectedMonth, selectedWeek]
+  )
 
   const aggregates = useMemo(() => {
     let revenue = 0
     const criticalNationwide: Array<{ branch: string; item: string; qty: number; min: number; unit: string }> = []
-    const efficiencySeries: Array<{ name: string; eficiencia: number; ingresos: number }> = []
+    const efficiencySeries: Array<{ name: string; eficiencia: number | null; ingresos: number }> = []
 
     for (const b of branchScope) {
       const orders = periodOrdersByBranch[b.id] ?? []
       const sub = orders.reduce((acc, o) => acc + orderRevenueAmount(o), 0)
       revenue += sub
-      if (orders.length > 0) {
-        efficiencySeries.push({
-          name: workshopChartLabel(b.name),
-          eficiencia: Math.max(0, Math.min(100, Math.round(b.efficiencyScore))),
-          ingresos: Math.round(sub),
-        })
-      }
+      const eficiencia = computeBranchEfficiencyFromPeriodData(
+        orders,
+        wasteLogsByBranch[b.id] ?? [],
+        periodDateRange
+      )
+      efficiencySeries.push({
+        name: workshopChartLabel(b.name),
+        eficiencia,
+        ingresos: Math.round(sub),
+      })
       const inv = inventoryByBranch[b.id] ?? []
       inv.forEach((it) => {
         const ratio = it.minStock <= 0 ? 1 : it.quantity / it.minStock
@@ -191,7 +262,7 @@ export function MasterCorporateDashboard({
     }
 
     return { revenue, criticalNationwide, efficiencySeries }
-  }, [branchScope, periodOrdersByBranch, inventoryByBranch])
+  }, [branchScope, periodOrdersByBranch, inventoryByBranch, wasteLogsByBranch, periodDateRange])
 
   const branchOperationalStats = useMemo(() => {
     return branchScope.map((b) => {
@@ -253,7 +324,9 @@ export function MasterCorporateDashboard({
         const ingresos = orders.reduce((acc, o) => acc + orderRevenueAmount(o), 0)
         const costo = orders.reduce((acc, o) => acc + orderMaterialCost(o), 0)
         const utilidad = ingresos - costo
-        const label = translateMonth(selectedMonth, t)
+        const label = selectedWeek
+          ? `Sem ${selectedWeek.label}`
+          : translateMonth(selectedMonth, t)
         rows = [
           {
             month: label,
@@ -272,7 +345,7 @@ export function MasterCorporateDashboard({
         rows,
       }
     })
-  }, [branchScope, periodOrdersByBranch, periodFilter, selectedYear, selectedMonth, t])
+  }, [branchScope, periodOrdersByBranch, periodFilter, selectedYear, selectedMonth, selectedWeek, t])
 
   const selectedBranchesForChart = useMemo(() => {
     const withData = monthlyRowsWithMargin.filter((b) => b.rows.length > 0)
@@ -385,8 +458,12 @@ export function MasterCorporateDashboard({
 
   const periodLabel =
     periodFilter === "month"
-      ? tParams("filters.periodMonth", { month: translateMonth(selectedMonth, t), year: selectedYear })
-      : tParams("filters.periodYear", { year: selectedYear })
+      ? selectedWeek
+        ? tParams("filters.periodWeek", { label: selectedWeek.label })
+        : tParams("filters.periodMonth", { month: translateMonth(selectedMonth, t), year: selectedYear })
+      : selectedWeek
+        ? tParams("filters.periodWeek", { label: `${translateMonth(selectedMonth, t)} ${selectedYear} · ${selectedWeek.label}` })
+        : tParams("filters.periodYear", { year: selectedYear })
 
   if (!isHydrated) {
     return <div className="p-4 md:p-6 text-sm text-muted-foreground">{t("corporate.loading")}</div>
@@ -428,6 +505,9 @@ export function MasterCorporateDashboard({
             selectedMonth={selectedMonth}
             onMonthChange={setSelectedMonth}
             monthOptions={availableMonths}
+            selectedWeekId={selectedWeekId}
+            onWeekChange={setSelectedWeekId}
+            weekOptions={weekOptions}
           />
           <div className="space-y-1">
             <Label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{t("corporate.metric")}</Label>
@@ -509,11 +589,20 @@ export function MasterCorporateDashboard({
                 <XAxis type="number" domain={[0, 100]} tick={{ fontSize: 10 }} />
                 <YAxis type="category" dataKey="name" width={112} tick={{ fontSize: 9 }} />
                 <Tooltip
-                  formatter={(val: number) => [`${val}`, t("metrics.index")]}
+                  formatter={(val: number | null) => [
+                    val == null ? "—" : `${val}`,
+                    t("metrics.index"),
+                  ]}
                   labelFormatter={(label) => String(label)}
                   cursor={{ fill: "color-mix(in srgb, var(--primary) 12%, transparent)" }}
                 />
-                <Bar dataKey="eficiencia" fill={CHART_PRIMARY} radius={[0, 4, 4, 0]} name={t("metrics.index")} />
+                <Bar
+                  dataKey="eficiencia"
+                  fill={CHART_PRIMARY}
+                  radius={[0, 4, 4, 0]}
+                  name={t("metrics.index")}
+                  shape={EfficiencyRankingBarShape}
+                />
               </BarChart>
             </ResponsiveContainer>
             )}

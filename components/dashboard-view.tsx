@@ -50,6 +50,7 @@ import { DashboardPeriodFilters } from "@/components/dashboard-period-filters"
 import { LeakEfficiencyCard } from "@/components/leak-efficiency-card"
 import {
   filterOrdersInPeriod,
+  getMonthWeekOptions,
   groupOrdersByMonth,
   monthIndexFromAbbrev,
   MONTH_ORDER,
@@ -190,6 +191,7 @@ function GerenteExecutiveDashboard({ branchId, session }: { branchId: string; se
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>("month")
   const [selectedYear, setSelectedYear] = useState<number>(new Date().getFullYear())
   const [selectedMonth, setSelectedMonth] = useState<string>(monthAbbrevFromIndex(new Date().getMonth()))
+  const [selectedWeekId, setSelectedWeekId] = useState<string>("w1")
   const [isHydrated, setIsHydrated] = useState(false)
   const [clientNow, setClientNow] = useState<{ year: number; month: number; day: number } | null>(null)
   const emptyPeriodMessage = t("dashboard.noDataForPeriod")
@@ -231,14 +233,36 @@ function GerenteExecutiveDashboard({ branchId, session }: { branchId: string; se
     return Array.from({ length: 5 }, (_, i) => current - i)
   }, [clientNow])
 
+  const selectedMonthIdx = monthIndexFromAbbrev(selectedMonth)
+
+  const weekOptions = useMemo(() => {
+    const monthIdx = periodFilter === "month" ? monthIndexFromAbbrev(selectedMonth) : selectedMonthIdx
+    const cutoffDay =
+      clientNow && selectedYear === clientNow.year && monthIdx === clientNow.month
+        ? clientNow.day
+        : undefined
+    return getMonthWeekOptions(selectedYear, monthIdx, cutoffDay)
+  }, [periodFilter, selectedYear, selectedMonth, selectedMonthIdx, clientNow])
+
+  useEffect(() => {
+    if (weekOptions.length === 0) return
+    if (!weekOptions.some((w) => w.id === selectedWeekId)) {
+      setSelectedWeekId(weekOptions[weekOptions.length - 1]!.id)
+    }
+  }, [weekOptions, selectedWeekId])
+
+  const selectedWeek = useMemo(
+    () => weekOptions.find((w) => w.id === selectedWeekId) ?? weekOptions[weekOptions.length - 1] ?? null,
+    [weekOptions, selectedWeekId]
+  )
 
   const periodOrders = useMemo(() => {
     return filterOrdersInPeriod(savedOrders, periodFilter, {
       year: selectedYear,
       monthIdx: monthIndexFromAbbrev(selectedMonth),
-      narrowMonthInYear: periodFilter === "year",
+      week: selectedWeek,
     })
-  }, [savedOrders, periodFilter, selectedYear, selectedMonth])
+  }, [savedOrders, periodFilter, selectedYear, selectedMonth, selectedWeek])
 
   const rentabilityByMonth = useMemo(() => {
     if (periodOrders.length === 0) return []
@@ -250,9 +274,11 @@ function GerenteExecutiveDashboard({ branchId, session }: { branchId: string; se
     }
     const ingresos = periodOrders.reduce((acc, o) => acc + orderRevenueAmount(o), 0)
     const costo = periodOrders.reduce((acc, o) => acc + orderMaterialCost(o), 0)
-    const label = translateMonth(selectedMonth, t)
+    const label = selectedWeek
+      ? `Sem ${selectedWeek.label}`
+      : translateMonth(selectedMonth, t)
     return [{ month: label, ingresos, costo, utilidad: ingresos - costo }]
-  }, [periodOrders, periodFilter, savedOrders, selectedYear, selectedMonth, t])
+  }, [periodOrders, periodFilter, savedOrders, selectedYear, selectedMonth, selectedWeek, t])
 
   const monthOptions = MONTH_ORDER
 
@@ -299,13 +325,17 @@ function GerenteExecutiveDashboard({ branchId, session }: { branchId: string; se
         }).length,
       }))
     }
-    return [{ week: translateMonth(selectedMonth, t), orders: periodOrders.length }]
-  }, [periodOrders, periodFilter, selectedYear, selectedMonth, t])
+    return [{ week: selectedWeek ? `Sem ${selectedWeek.label}` : translateMonth(selectedMonth, t), orders: periodOrders.length }]
+  }, [periodOrders, periodFilter, selectedYear, selectedMonth, selectedWeek, t])
 
   const periodLabel =
     periodFilter === "month"
-      ? tParams("filters.periodMonth", { month: translateMonth(selectedMonth, t), year: selectedYear })
-      : tParams("filters.periodYear", { year: selectedYear })
+      ? selectedWeek
+        ? tParams("filters.periodWeek", { label: selectedWeek.label })
+        : tParams("filters.periodMonth", { month: translateMonth(selectedMonth, t), year: selectedYear })
+      : selectedWeek
+        ? tParams("filters.periodWeek", { label: `${translateMonth(selectedMonth, t)} ${selectedYear} · ${selectedWeek.label}` })
+        : tParams("filters.periodYear", { year: selectedYear })
 
   const filteredRentabilityByMonth = rentabilityByMonth
 
@@ -444,6 +474,9 @@ function GerenteExecutiveDashboard({ branchId, session }: { branchId: string; se
             selectedMonth={selectedMonth}
             onMonthChange={setSelectedMonth}
             monthOptions={monthOptions}
+            selectedWeekId={selectedWeekId}
+            onWeekChange={setSelectedWeekId}
+            weekOptions={weekOptions}
           />
         </div>
       </div>

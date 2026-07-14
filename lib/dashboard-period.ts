@@ -28,6 +28,30 @@ function endOfDay(date: Date): Date {
   return d
 }
 
+export function getPeriodDateRange(
+  periodFilter: PeriodFilter,
+  opts: { year: number; monthIdx: number; week?: WeekOption | null }
+): { start: Date; end: Date } {
+  if (opts.week) {
+    return { start: new Date(opts.week.start), end: new Date(opts.week.end) }
+  }
+  if (periodFilter === "month") {
+    return {
+      start: new Date(opts.year, opts.monthIdx, 1),
+      end: new Date(opts.year, opts.monthIdx + 1, 0),
+    }
+  }
+  return {
+    start: new Date(opts.year, 0, 1),
+    end: new Date(opts.year, 11, 31),
+  }
+}
+
+export function isDateInRange(date: Date, range: { start: Date; end: Date }): boolean {
+  const t = date.getTime()
+  return t >= range.start.getTime() && t <= endOfDay(range.end).getTime()
+}
+
 export function getMonthWeekOptions(year: number, monthIdx: number, cutoffDay?: number): WeekOption[] {
   const first = new Date(year, monthIdx, 1)
   const last = new Date(year, monthIdx + 1, 0)
@@ -138,13 +162,20 @@ export function filterOrdersInPeriod(
     if (!d) return false
 
     if (periodFilter === "month") {
+      if (opts.week) {
+        return d >= opts.week.start && d <= endOfDay(opts.week.end)
+      }
       const monthIdx = opts.monthIdx ?? d.getMonth()
       return d.getFullYear() === opts.year && d.getMonth() === monthIdx
     }
 
     // year
     if (opts.week) {
-      return d >= opts.week.start && d <= endOfDay(opts.week.end)
+      return (
+        d.getFullYear() === opts.year &&
+        d >= opts.week.start &&
+        d <= endOfDay(opts.week.end)
+      )
     }
     if (opts.narrowMonthInYear && opts.monthIdx !== undefined) {
       return d.getFullYear() === opts.year && d.getMonth() === opts.monthIdx

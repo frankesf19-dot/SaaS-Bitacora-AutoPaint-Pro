@@ -1,4 +1,12 @@
 import { add, proportionalCost, ruleOfThree } from "@/lib/precision-math"
+import { isUuid } from "@/lib/is-uuid"
+import { MX_VEHICLE_BRANDS } from "@/lib/vehicle-suggestions"
+import { supabase } from "@/lib/supabase/client"
+import { mapFormulaRows, toInventoryUnit } from "@/lib/supabase/mappers"
+import type { Database } from "@/lib/supabase/database.types"
+
+type FormulaRow = Database["public"]["Tables"]["paint_formulas"]["Row"]
+type ComponentRow = Database["public"]["Tables"]["formula_components"]["Row"]
 
 export interface FormulaComponent {
   id: string
@@ -8,6 +16,7 @@ export interface FormulaComponent {
   stock: number
   baseQty: number
   costPerUnit: number
+  inventoryItemId?: string
 }
 
 export interface PaintFormulaMaster {
@@ -24,128 +33,66 @@ export interface PaintFormulaMaster {
   components: FormulaComponent[]
 }
 
-export const ASSEMBLERS = ["Nissan", "Toyota", "Honda", "Mazda", "Ford", "Volkswagen"]
-
-export const INVENTORY_PRODUCTS = [
-  { code: "PC-2100", description: "Monocapa Blanco", unit: "g", stock: 1520, costPerUnit: 0.32 },
-  { code: "PC-2200", description: "Monocapa Negro", unit: "g", stock: 0, costPerUnit: 0.34 },
-  { code: "ALU-110", description: "Aluminio fino", unit: "g", stock: 630, costPerUnit: 0.46 },
-  { code: "RB-901", description: "Rojo bicapa base", unit: "g", stock: 420, costPerUnit: 0.52 },
-  { code: "TR-100", description: "Transparente 2K", unit: "g", stock: 980, costPerUnit: 0.28 },
-  { code: "PRL-500", description: "Perla concentrada", unit: "g", stock: 250, costPerUnit: 0.78 },
-  { code: "GRS-300", description: "Gris humo pigmento", unit: "g", stock: 390, costPerUnit: 0.41 },
-  { code: "AD-77", description: "Aditivo nivelador", unit: "g", stock: 700, costPerUnit: 0.2 },
-]
-
-export const SAMPLE_FORMULA_CATALOG: PaintFormulaMaster[] = [
-  {
-    id: "for-blanco-perlado",
-    name: "Blanco Perlado",
-    clientCode: "PRR35",
-    assemblerCode: "ARM-001",
-    assembler: "Nissan",
-    automobile: "March",
-    year: "2022",
-    color: "Blanco Perla",
-    notes: "Receta para paneles exteriores con acabado tricapa.",
-    baseWeight: 100,
-    components: [
-      { id: "c1", productCode: "PC-2100", description: "Monocapa Blanco", unit: "g", stock: 1520, baseQty: 42, costPerUnit: 0.32 },
-      { id: "c2", productCode: "PRL-500", description: "Perla concentrada", unit: "g", stock: 250, baseQty: 8, costPerUnit: 0.78 },
-      { id: "c3", productCode: "TR-100", description: "Transparente 2K", unit: "g", stock: 980, baseQty: 38, costPerUnit: 0.28 },
-      { id: "c4", productCode: "AD-77", description: "Aditivo nivelador", unit: "g", stock: 700, baseQty: 12, costPerUnit: 0.2 },
-    ],
-  },
-  {
-    id: "for-gris-metalico",
-    name: "Gris Metálico",
-    clientCode: "PRR35",
-    assemblerCode: "ARM-004",
-    assembler: "Mazda",
-    automobile: "Mazda 3",
-    year: "2021",
-    color: "Gris Metálico",
-    notes: "Ideal para reparación parcial en puertas y salpicaderas.",
-    baseWeight: 120,
-    components: [
-      { id: "c1", productCode: "PC-2200", description: "Monocapa Negro", unit: "g", stock: 0, baseQty: 18, costPerUnit: 0.34 },
-      { id: "c2", productCode: "GRS-300", description: "Gris humo pigmento", unit: "g", stock: 390, baseQty: 44, costPerUnit: 0.41 },
-      { id: "c3", productCode: "ALU-110", description: "Aluminio fino", unit: "g", stock: 630, baseQty: 32, costPerUnit: 0.46 },
-      { id: "c4", productCode: "TR-100", description: "Transparente 2K", unit: "g", stock: 980, baseQty: 26, costPerUnit: 0.28 },
-    ],
-  },
-  {
-    id: "for-rojo-bicapa",
-    name: "Rojo Bicapa",
-    clientCode: "PRR35",
-    assemblerCode: "ARM-007",
-    assembler: "Toyota",
-    automobile: "Yaris",
-    year: "2023",
-    color: "Rojo Bicapa",
-    notes: "Receta para color sólido vibrante con buena cobertura.",
-    baseWeight: 90,
-    components: [
-      { id: "c1", productCode: "RB-901", description: "Rojo bicapa base", unit: "g", stock: 420, baseQty: 34, costPerUnit: 0.52 },
-      { id: "c2", productCode: "PC-2200", description: "Monocapa Negro", unit: "g", stock: 0, baseQty: 6, costPerUnit: 0.34 },
-      { id: "c3", productCode: "TR-100", description: "Transparente 2K", unit: "g", stock: 980, baseQty: 40, costPerUnit: 0.28 },
-      { id: "c4", productCode: "AD-77", description: "Aditivo nivelador", unit: "g", stock: 700, baseQty: 10, costPerUnit: 0.2 },
-    ],
-  },
-]
-
-export const PAINT_FORMULA_STORAGE_KEY = "autopaint:formula-catalog:v1"
-
-function isFormulaComponent(v: unknown): v is FormulaComponent {
-  if (!v || typeof v !== "object") return false
-  const c = v as FormulaComponent
-  return (
-    typeof c.id === "string" &&
-    typeof c.productCode === "string" &&
-    typeof c.description === "string" &&
-    typeof c.unit === "string" &&
-    typeof c.stock === "number" &&
-    typeof c.baseQty === "number" &&
-    typeof c.costPerUnit === "number"
-  )
+/** Sugerencia ligera para autocompletado de código de color (Paso 1). */
+export type FormulaColorSuggestion = {
+  id: string
+  clientCode: string
+  color: string
+  name: string
 }
 
-function isPaintFormulaMaster(v: unknown): v is PaintFormulaMaster {
-  if (!v || typeof v !== "object") return false
-  const f = v as PaintFormulaMaster
-  return (
-    typeof f.id === "string" &&
-    typeof f.name === "string" &&
-    typeof f.clientCode === "string" &&
-    typeof f.assemblerCode === "string" &&
-    typeof f.assembler === "string" &&
-    typeof f.automobile === "string" &&
-    typeof f.year === "string" &&
-    typeof f.color === "string" &&
-    typeof f.notes === "string" &&
-    typeof f.baseWeight === "number" &&
-    Array.isArray(f.components) &&
-    f.components.every(isFormulaComponent)
-  )
-}
 
-export function readFormulaCatalog(): PaintFormulaMaster[] {
-  if (typeof window === "undefined") return SAMPLE_FORMULA_CATALOG
-  try {
-    const raw = window.localStorage.getItem(PAINT_FORMULA_STORAGE_KEY)
-    if (!raw) return SAMPLE_FORMULA_CATALOG
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return SAMPLE_FORMULA_CATALOG
-    const valid = parsed.filter(isPaintFormulaMaster)
-    return valid.length > 0 ? valid : SAMPLE_FORMULA_CATALOG
-  } catch {
-    return SAMPLE_FORMULA_CATALOG
+export async function searchFormulaColorSuggestions(
+  organizationId: string,
+  query: string,
+  workshopId?: string | null,
+  limit = 12
+): Promise<FormulaColorSuggestion[]> {
+  const trimmed = query.trim()
+  if (!trimmed || !organizationId) return []
+
+  const needle = trimmed.toLowerCase()
+
+  let dbQuery = supabase
+    .from("paint_formulas")
+    .select("id, client_code, color, name")
+    .eq("organization_id", organizationId)
+    .eq("is_active", true)
+    .order("client_code")
+    .limit(300)
+
+  if (workshopId) {
+    dbQuery = dbQuery.or(`workshop_id.is.null,workshop_id.eq.${workshopId}`)
   }
+
+  const { data, error } = await dbQuery
+  if (error) throw error
+
+  return (data ?? [])
+    .filter((row) => {
+      const code = (row.client_code ?? "").toLowerCase()
+      const color = (row.color ?? "").toLowerCase()
+      const name = (row.name ?? "").toLowerCase()
+      return code.includes(needle) || color.includes(needle) || name.includes(needle)
+    })
+    .slice(0, limit)
+    .map((row) => ({
+      id: row.id,
+      clientCode: row.client_code?.trim() ?? "",
+      color: row.color?.trim() ?? "",
+      name: row.name?.trim() ?? "",
+    }))
 }
 
-export function writeFormulaCatalog(formulas: PaintFormulaMaster[]) {
-  if (typeof window === "undefined") return
-  window.localStorage.setItem(PAINT_FORMULA_STORAGE_KEY, JSON.stringify(formulas))
+export const ASSEMBLERS = [...MX_VEHICLE_BRANDS]
+
+export interface PaintCatalogProduct {
+  inventoryItemId: string
+  code: string
+  description: string
+  unit: string
+  stock: number
+  costPerUnit: number
 }
 
 export function computeFormulaTotalCost(components: FormulaComponent[]) {
@@ -157,26 +104,212 @@ export function recalculateFormula(
   targetWeight: number
 ): Array<FormulaComponent & { recalculatedQty: number; proportionalCost: number }> {
   const safeTarget = Number.isFinite(targetWeight) ? Math.max(targetWeight, 0) : 0
+  const safeBaseWeight = Number.isFinite(formula.baseWeight) && formula.baseWeight > 0 ? formula.baseWeight : 0
   return formula.components.map((c) => {
-    const recalculatedQty = ruleOfThree(c.baseQty, formula.baseWeight, safeTarget)
+    const recalculatedQty = ruleOfThree(c.baseQty, safeBaseWeight, safeTarget)
+    const costPerUnit = Number.isFinite(c.costPerUnit) ? Math.max(0, c.costPerUnit) : 0
     return {
       ...c,
+      stock: Number.isFinite(c.stock) ? Math.max(0, c.stock) : 0,
+      costPerUnit,
       recalculatedQty,
-      proportionalCost: proportionalCost(recalculatedQty, c.costPerUnit),
+      proportionalCost: proportionalCost(recalculatedQty, costPerUnit),
     }
   })
 }
 
-/** Catálogo demo de pigmentos/base para mezcla; no es el inventario por sucursal. */
-export function getPaintCatalogProduct(code: string) {
+export async function fetchFormulaCatalog(
+  organizationId: string,
+  workshopId?: string | null
+): Promise<PaintFormulaMaster[]> {
+  let query = supabase
+    .from("paint_formulas")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .eq("is_active", true)
+    .order("name")
+
+  if (workshopId) {
+    query = query.or(`workshop_id.is.null,workshop_id.eq.${workshopId}`)
+  }
+
+  const { data: formulas, error: fError } = await query
+  if (fError) throw fError
+  if (!formulas?.length) return []
+
+  const formulaIds = formulas.map((f) => f.id)
+  const { data: components, error: cError } = await supabase
+    .from("formula_components")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .in("formula_id", formulaIds)
+    .order("sort_order")
+
+  if (cError) throw cError
+
+  return formulas.map((f) => mapFormulaRows(f, components ?? []))
+}
+
+export async function fetchFormulaMasterById(
+  organizationId: string,
+  formulaId: string
+): Promise<PaintFormulaMaster | null> {
+  if (!isUuid(formulaId)) return null
+
+  const { data: formula, error: fError } = await supabase
+    .from("paint_formulas")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .eq("id", formulaId)
+    .maybeSingle()
+
+  if (fError) throw fError
+  if (!formula) return null
+
+  const { data: components, error: cError } = await supabase
+    .from("formula_components")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .eq("formula_id", formulaId)
+    .order("sort_order")
+
+  if (cError) throw cError
+
+  return mapFormulaRows(formula, components ?? [])
+}
+
+function formulaSaveError(message: string, code?: string): Error {
+  if (code === "42883" || /save_formula_master/i.test(message)) {
+    return new Error(
+      "Falta la función save_formula_master en Supabase. Ejecute la migración 00015_save_formula_master_rpc.sql."
+    )
+  }
+  return new Error(message || "No se pudo guardar la fórmula.")
+}
+
+export async function saveFormulaMaster(
+  organizationId: string,
+  formula: PaintFormulaMaster,
+  workshopId?: string | null
+): Promise<PaintFormulaMaster> {
+  const payload = {
+    id: isUuid(formula.id) ? formula.id : null,
+    workshop_id: workshopId ?? null,
+    name: formula.name.trim(),
+    client_code: formula.clientCode.trim(),
+    assembler_code: formula.assemblerCode.trim(),
+    assembler: formula.assembler.trim(),
+    automobile: formula.automobile.trim(),
+    year: formula.year.trim(),
+    color: formula.color.trim(),
+    notes: formula.notes.trim(),
+    base_weight: formula.baseWeight,
+    components: formula.components.map((c) => ({
+      inventory_item_id:
+        c.inventoryItemId && isUuid(c.inventoryItemId) ? c.inventoryItemId : null,
+      product_code: c.productCode.trim(),
+      description: c.description.trim(),
+      unit: toInventoryUnit(c.unit),
+      base_qty: c.baseQty,
+      cost_per_unit: c.costPerUnit,
+    })),
+  }
+
+  const { data, error } = await supabase.rpc("save_formula_master", {
+    p_payload: payload,
+  })
+
+  if (error) {
+    throw formulaSaveError(error.message, error.code)
+  }
+
+  if (!data || typeof data !== "object") {
+    throw new Error("Respuesta inválida al guardar la fórmula.")
+  }
+
+  const envelope = data as { formula?: Record<string, unknown>; components?: Record<string, unknown>[] }
+  const formulaRow = envelope.formula
+  if (!formulaRow || String(formulaRow.organization_id ?? "") !== organizationId) {
+    throw new Error("No se pudo verificar la fórmula guardada.")
+  }
+
+  const componentRows = Array.isArray(envelope.components) ? envelope.components : []
+  return mapFormulaRows(formulaRow as FormulaRow, componentRows as ComponentRow[])
+}
+
+export async function deleteFormulaMaster(
+  organizationId: string,
+  formulaId: string
+): Promise<void> {
+  const { error } = await supabase
+    .from("paint_formulas")
+    .update({ is_active: false })
+    .eq("id", formulaId)
+    .eq("organization_id", organizationId)
+  if (error) throw error
+}
+
+function assertOrganizationId(organizationId: string): asserts organizationId is string {
+  if (!isUuid(organizationId)) {
+    throw new Error("Organización de sesión inválida.")
+  }
+}
+
+export const FORMULA_COMPOSITION_CATEGORIES = ["Pintura", "Pigmentos"] as const
+
+export async function fetchPaintCatalogProducts(
+  organizationId: string,
+  workshopId?: string | null,
+  options?: { categories?: readonly string[] }
+): Promise<PaintCatalogProduct[]> {
+  assertOrganizationId(organizationId)
+  if (workshopId != null && workshopId !== "" && !isUuid(workshopId)) {
+    throw new Error("Sede inválida para consultar el catálogo.")
+  }
+
+  let query = supabase
+    .from("inventory_items")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .order("name")
+
+  if (workshopId) {
+    query = query.eq("workshop_id", workshopId)
+  }
+
+  if (options?.categories?.length) {
+    query = query.in("category", [...options.categories])
+  }
+
+  const { data, error } = await query
+
+  if (error) throw error
+
+  return (data ?? [])
+    .filter((row) => row.organization_id === organizationId)
+    .filter((row) => !workshopId || row.workshop_id === workshopId)
+    .map((row) => ({
+      inventoryItemId: row.id,
+      code: row.product_code?.trim() || row.id,
+      description: row.name,
+      unit: row.unit,
+      stock: Number(row.quantity),
+      costPerUnit: Number(row.cost_per_unit),
+    }))
+}
+
+export function getPaintCatalogProduct(
+  products: PaintCatalogProduct[],
+  code: string
+): PaintCatalogProduct | null {
   const n = code.trim().toUpperCase()
-  return INVENTORY_PRODUCTS.find((p) => p.code.toUpperCase() === n) ?? null
+  return (
+    products.find(
+      (p) => p.code.toUpperCase() === n || p.description.trim().toUpperCase() === n
+    ) ?? null
+  )
 }
 
-export function listPaintCatalogProducts() {
-  return INVENTORY_PRODUCTS
-}
-
-export function isPaintCatalogProductCode(code: string) {
-  return getPaintCatalogProduct(code) !== null
+export function isPaintCatalogProductCode(products: PaintCatalogProduct[], code: string) {
+  return getPaintCatalogProduct(products, code) !== null
 }

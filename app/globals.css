@@ -39,8 +39,14 @@
   --sidebar-border: oklch(0.90 0.005 240);
   --sidebar-ring: oklch(0.55 0.18 230);
   /* Transiciones entre pantallas / vistas */
-  --screen-transition-duration: 1100ms;
+  --screen-transition-duration: 420ms;
+  --module-transition-enter: 380ms;
+  --module-transition-exit: 180ms;
+  --panel-transition-duration: 280ms;
+  --header-transition-duration: 320ms;
+  --overlay-transition-duration: 220ms;
   --screen-transition-easing: cubic-bezier(0.16, 1, 0.3, 1);
+  --screen-transition-easing-out: cubic-bezier(0.4, 0, 0.2, 1);
   /* Status colors */
   --success: oklch(0.60 0.18 145);
   --warning: oklch(0.75 0.18 85);
@@ -106,18 +112,14 @@ html[data-lang="zh"] body {
 
 /* Entrada suave al cambiar de ruta (Next.js) */
 .page-transition-root {
-  animation: app-screen-enter var(--screen-transition-duration) var(--screen-transition-easing) both;
-}
-
-/* Entrada suave al cambiar de sección dentro de la app (sidebar) */
-.app-view-transition {
-  animation: app-screen-enter var(--screen-transition-duration) var(--screen-transition-easing) both;
+  opacity: 1;
+  animation: app-screen-enter var(--screen-transition-duration) var(--screen-transition-easing) forwards;
 }
 
 @keyframes app-screen-enter {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.996);
+    transform: translateY(8px) scale(0.998);
   }
   to {
     opacity: 1;
@@ -125,10 +127,83 @@ html[data-lang="zh"] body {
   }
 }
 
+/* Módulos (sidebar): salida + entrada coordinadas por ViewTransition */
+.view-transition-shell {
+  will-change: opacity, transform;
+}
+
+.view-transition-enter {
+  animation: module-enter var(--module-transition-enter) var(--screen-transition-easing) forwards;
+}
+
+.view-transition-exit {
+  animation: module-exit var(--module-transition-exit) var(--screen-transition-easing-out) forwards;
+  pointer-events: none;
+}
+
+@keyframes module-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes module-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+/* Título del encabezado al cambiar de módulo */
+.app-header-transition {
+  animation: header-fade var(--header-transition-duration) var(--screen-transition-easing) both;
+}
+
+@keyframes header-fade {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Overlay móvil del menú lateral */
+.app-mobile-overlay {
+  animation: overlay-fade-in var(--overlay-transition-duration) ease both;
+}
+
+@keyframes overlay-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .page-transition-root,
-  .app-view-transition {
+  .view-transition-enter,
+  .view-transition-exit,
+  .app-header-transition,
+  .app-mobile-overlay {
     animation: none;
+  }
+
+  .view-transition-shell {
+    will-change: auto;
   }
 }
 

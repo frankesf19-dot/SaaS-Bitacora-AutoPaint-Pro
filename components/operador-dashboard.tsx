@@ -4,31 +4,40 @@ import { Camera, ClipboardList, FlaskConical } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import type { DemoSession } from "@/components/session-provider"
-import { readWorkOrdersForBranch } from "@/lib/work-orders-store"
-import { useMemo } from "react"
+import type { AppSession } from "@/components/session-provider"
+import { fetchWorkOrders } from "@/lib/work-orders-store"
+import { useEffect, useMemo, useState } from "react"
+import type { SavedWorkOrder } from "@/lib/work-orders-store"
 
 export function OperadorFocusDashboard({
   session,
   onGoBitacora,
   onGoFormulas,
 }: {
-  session: DemoSession
+  session: AppSession
   onGoBitacora: () => void
   onGoFormulas: () => void
 }) {
-  const branchId = session.operationalBranchId ?? session.personaHomeBranchId
+  const branchId = session.operationalBranchId ?? session.personaHomeBranchId ?? ""
+  const [allOrders, setAllOrders] = useState<SavedWorkOrder[]>([])
+
+  useEffect(() => {
+    if (!session.organizationId || !branchId) return
+    fetchWorkOrders(session.organizationId, branchId)
+      .then(setAllOrders)
+      .catch(() => setAllOrders([]))
+  }, [session.organizationId, branchId])
+
   const myOrders = useMemo(() => {
-    const all = readWorkOrdersForBranch(branchId)
-    if (!session.operatorId) return all.filter((o) => o.status === "active")
-    return all.filter(
+    if (!session.operatorId) return allOrders.filter((o) => o.status === "active")
+    return allOrders.filter(
       (o) =>
         (o.status === "active" && o.assignedOperatorId === session.operatorId) ||
         (o.status === "active" &&
           session.displayName &&
           o.snapshot?.painter?.toLowerCase() === session.displayName.toLowerCase())
     )
-  }, [branchId, session.displayName, session.operatorId])
+  }, [allOrders, session.displayName, session.operatorId])
 
   return (
     <div className="p-4 md:p-6 space-y-5 max-w-lg mx-auto md:max-w-none">

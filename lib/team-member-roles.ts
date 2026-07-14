@@ -1,6 +1,12 @@
 import type { UserRole } from "@/lib/session-types"
 
-export const CREATABLE_TEAM_ROLES = ["GERENTE", "ADMINISTRADOR", "BITACORISTA", "PINTOR"] as const
+export const CREATABLE_TEAM_ROLES = [
+  "GERENTE",
+  "ADMINISTRADOR",
+  "BITACORISTA",
+  "PINTOR",
+  "VISOR",
+] as const
 export type CreatableTeamRole = (typeof CREATABLE_TEAM_ROLES)[number]
 
 export const DISTRIBUTOR_CREATABLE_ROLES = ["GERENTE"] as const satisfies readonly CreatableTeamRole[]
@@ -8,11 +14,13 @@ export const GERENTE_CREATABLE_ROLES = [
   "ADMINISTRADOR",
   "BITACORISTA",
   "PINTOR",
+  "VISOR",
 ] as const satisfies readonly CreatableTeamRole[]
 
 const ROLE_RANK: Record<UserRole, number> = {
   BITACORISTA: 1,
   PINTOR: 1,
+  VISOR: 1,
   ADMINISTRADOR: 2,
   GERENTE: 3,
   DISTRIBUIDOR: 4,
@@ -53,7 +61,8 @@ export function canCallerManageTeamMember(
     return (
       (target.role === "ADMINISTRADOR" ||
         target.role === "BITACORISTA" ||
-        target.role === "PINTOR") &&
+        target.role === "PINTOR" ||
+        target.role === "VISOR") &&
       !!callerWorkshopId &&
       callerWorkshopId === target.branchId
     )

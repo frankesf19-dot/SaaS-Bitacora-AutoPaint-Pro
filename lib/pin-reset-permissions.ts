@@ -22,7 +22,8 @@ export function canResetUserPin(
     return (
       (target.role === "ADMINISTRADOR" ||
         target.role === "BITACORISTA" ||
-        target.role === "PINTOR") &&
+        target.role === "PINTOR" ||
+        target.role === "VISOR") &&
       !!callerWorkshopId &&
       callerWorkshopId === target.branchId
     )

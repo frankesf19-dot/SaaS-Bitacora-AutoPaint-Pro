@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/select"
 import { useTranslation } from "@/components/language-context"
 import { translateMonth } from "@/lib/i18n/display-helpers"
-import type { PeriodFilter } from "@/lib/dashboard-period"
+import type { PeriodFilter, WeekOption } from "@/lib/dashboard-period"
 
 type DashboardPeriodFiltersProps = {
   periodFilter: PeriodFilter
@@ -21,6 +21,9 @@ type DashboardPeriodFiltersProps = {
   selectedMonth: string
   onMonthChange: (month: string) => void
   monthOptions: string[]
+  selectedWeekId: string
+  onWeekChange: (weekId: string) => void
+  weekOptions: WeekOption[]
 }
 
 export function DashboardPeriodFilters({
@@ -32,11 +35,15 @@ export function DashboardPeriodFilters({
   selectedMonth,
   onMonthChange,
   monthOptions,
+  selectedWeekId,
+  onWeekChange,
+  weekOptions,
 }: DashboardPeriodFiltersProps) {
   const { t } = useTranslation()
 
   const showYear = periodFilter === "year"
-  const showMonth = periodFilter === "year" || periodFilter === "month"
+  const showMonth = periodFilter === "month" || periodFilter === "year"
+  const showWeek = periodFilter === "month" || periodFilter === "year"
 
   return (
     <>
@@ -91,6 +98,26 @@ export function DashboardPeriodFilters({
               {monthOptions.map((m) => (
                 <SelectItem key={m} value={m}>
                   {translateMonth(m, t)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
+
+      {showWeek && (
+        <div className="space-y-1">
+          <Label className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
+            {t("filters.week")}
+          </Label>
+          <Select value={selectedWeekId} onValueChange={onWeekChange} disabled={weekOptions.length === 0}>
+            <SelectTrigger className="w-full bg-card h-8 border-primary/25">
+              <SelectValue placeholder={t("filters.selectWeek")} />
+            </SelectTrigger>
+            <SelectContent>
+              {weekOptions.map((w) => (
+                <SelectItem key={w.id} value={w.id}>
+                  {w.label}
                 </SelectItem>
               ))}
             </SelectContent>

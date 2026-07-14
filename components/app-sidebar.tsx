@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { cn } from "@/lib/utils"
 import {
   LayoutDashboard,
@@ -9,11 +9,10 @@ import {
   Package,
   ChevronLeft,
   ChevronRight,
-  Paintbrush2,
   Settings,
-  User,
   ShoppingCart,
   FlaskConical,
+  FileBarChart,
   X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -21,9 +20,21 @@ import { Badge } from "@/components/ui/badge"
 import { useTranslation } from "@/components/language-context"
 import { useSession } from "@/components/session-provider"
 import { can, sidebarPermissionForView } from "@/lib/permissions"
+import { DEFAULT_PLATFORM_NAME } from "@/lib/organization-branding"
+import { readPendingCustomName } from "@/lib/pending-branding"
+import { initialsFromBrandName } from "@/lib/session-initials"
 import type { UserRole } from "@/lib/session-types"
 
-export type ActiveView = "dashboard" | "bitacora" | "new-bitacora" | "inventory" | "orders" | "formulas" | "settings"
+export type ActiveView =
+  | "dashboard"
+  | "bitacora"
+  | "new-bitacora"
+  | "inventory"
+  | "orders"
+  | "formulas"
+  | "reportes"
+  | "settings"
+  | "profile"
 
 interface AppSidebarProps {
   activeView: ActiveView
@@ -36,6 +47,21 @@ function viewAllowed(role: UserRole, id: ActiveView): boolean {
   return can(role, sidebarPermissionForView(id))
 }
 
+const SIDEBAR_VIEW_ORDER: ActiveView[] = [
+  "dashboard",
+  "bitacora",
+  "new-bitacora",
+  "formulas",
+  "inventory",
+  "orders",
+  "reportes",
+]
+
+/** Primera vista del menú lateral permitida para el rol (orden del sidebar). */
+export function firstSidebarViewForRole(role: UserRole): ActiveView {
+  return SIDEBAR_VIEW_ORDER.find((view) => viewAllowed(role, view)) ?? "dashboard"
+}
+
 const NAV_ITEMS_BASE: Array<{
   id: ActiveView
   labelKey: string
@@ -43,17 +69,47 @@ const NAV_ITEMS_BASE: Array<{
   badge: string | null
 }> = [
   { id: "dashboard", labelKey: "menu.dashboard", icon: LayoutDashboard, badge: null },
-  { id: "bitacora", labelKey: "menu.bitacora", icon: ClipboardList, badge: "3" },
+  { id: "bitacora", labelKey: "menu.bitacora", icon: ClipboardList, badge: null },
   { id: "new-bitacora", labelKey: "menu.newBitacora", icon: FilePlus2, badge: null },
   { id: "formulas", labelKey: "menu.formulas", icon: FlaskConical, badge: null },
   { id: "inventory", labelKey: "menu.inventory", icon: Package, badge: null },
   { id: "orders", labelKey: "menu.orders", icon: ShoppingCart, badge: null },
+  { id: "reportes", labelKey: "menu.reportes", icon: FileBarChart, badge: null },
 ]
 
-export function AppSidebar({ activeView, onNavigate, mobileOpen = false, onMobileClose }: AppSidebarProps) {
+export function AppSidebar({
+  activeView,
+  onNavigate,
+  mobileOpen = false,
+  onMobileClose,
+}: AppSidebarProps) {
   const [collapsed, setCollapsed] = useState(false)
   const session = useSession()
   const { t } = useTranslation()
+  const [pendingName, setPendingName] = useState<string | null>(null)
+
+  useEffect(() => {
+    setPendingName(readPendingCustomName())
+  }, [session.organization.custom_name, session.organization.ready])
+
+  const productName = useMemo(() => {
+    const fromSession = session.organization.custom_name?.trim()
+    if (fromSession) return fromSession
+    if (pendingName) return pendingName
+    return DEFAULT_PLATFORM_NAME
+  }, [session.organization.custom_name, pendingName])
+
+  const productNameClass = useMemo(() => {
+    const len = productName.length
+    if (len > 28) return "text-[10px] leading-snug"
+    if (len > 22) return "text-[11px] leading-snug"
+    if (len > 18) return "text-xs leading-snug"
+    return "text-sm leading-tight"
+  }, [productName])
+
+  const brandInitials = useMemo(() => initialsFromBrandName(productName), [productName])
+
+  const brandingPending = Boolean(session.organizationId) && !session.organization.ready
 
   const visibleNav = useMemo(
     () => NAV_ITEMS_BASE.filter((item) => viewAllowed(session.role, item.id)),
@@ -78,7 +134,7 @@ export function AppSidebar({ activeView, onNavigate, mobileOpen = false, onMobil
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           active
             ? "bg-primary/10 text-primary border border-primary/20"
-            : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+            : "text-muted-foreground hover:bg-primary/5 hover:text-primary",
           collapsed && "lg:justify-center lg:px-0 lg:py-2.5"
         )}
         aria-current={active ? "page" : undefined}
@@ -112,11 +168,32 @@ export function AppSidebar({ activeView, onNavigate, mobileOpen = false, onMobil
           collapsed && "lg:justify-center lg:px-0 lg:py-5"
         )}
       >
-        <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-primary/10 border border-primary/30 shrink-0">
-          <Paintbrush2 className="w-5 h-5 text-primary" />
+        <div
+          className={cn(
+            "flex items-center justify-center w-10 h-10 rounded-xl bg-primary/10 border border-primary/20 shrink-0 overflow-hidden"
+          )}
+        >
+          {session.organization.logo_url ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={session.organization.logo_url}
+              alt=""
+              className="max-w-[85%] max-h-[85%] w-auto h-auto object-contain"
+            />
+          ) : (
+            <span className="text-[11px] font-semibold tracking-tight text-primary">{brandInitials}</span>
+          )}
         </div>
         <div className={cn("min-w-0 flex-1", collapsed && "lg:hidden")}>
-          <p className="text-sm font-bold text-foreground leading-tight truncate">{t("app.productName")}</p>
+          <p
+            className={cn(
+              "font-semibold text-foreground line-clamp-2 transition-opacity",
+              productNameClass,
+              brandingPending && "opacity-60 animate-pulse"
+            )}
+          >
+            {productName}
+          </p>
           <p className="text-xs text-muted-foreground truncate">{t("app.tagline")}</p>
         </div>
         <Button
@@ -144,8 +221,10 @@ export function AppSidebar({ activeView, onNavigate, mobileOpen = false, onMobil
               onMobileClose?.()
             }}
             className={cn(
-              "w-full flex items-center gap-3 px-3 py-3 min-h-11 rounded-md text-sm font-medium transition-all",
-              "text-muted-foreground hover:bg-secondary hover:text-foreground",
+              "w-full flex items-center gap-3 px-3 py-3 min-h-11 rounded-md text-sm font-medium transition-all duration-150",
+              activeView === "settings"
+                ? "bg-primary/10 text-primary border border-primary/20"
+                : "text-muted-foreground hover:bg-primary/5 hover:text-primary",
               collapsed && "lg:justify-center lg:px-0 lg:py-2.5"
             )}
           >
@@ -153,16 +232,6 @@ export function AppSidebar({ activeView, onNavigate, mobileOpen = false, onMobil
             <span className={cn("flex-1 text-left", collapsed && "lg:hidden")}>{t("menu.settings")}</span>
           </button>
         )}
-        <button
-          type="button"
-          className={cn(
-            "w-full flex items-center gap-3 px-3 py-3 min-h-11 rounded-md text-sm font-medium text-muted-foreground hover:bg-secondary hover:text-foreground transition-all",
-            collapsed && "lg:justify-center lg:px-0 lg:py-2.5"
-          )}
-        >
-          <User className="w-5 h-5 shrink-0" />
-          <span className={cn(collapsed && "lg:hidden")}>{t("menu.profile")}</span>
-        </button>
       </div>
 
       {/* Collapse Toggle — solo escritorio ancho */}

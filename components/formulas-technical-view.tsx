@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -9,17 +9,22 @@ import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
 import {
   ASSEMBLERS,
-  INVENTORY_PRODUCTS,
-  SAMPLE_FORMULA_CATALOG,
   computeFormulaTotalCost,
-  readFormulaCatalog,
-  writeFormulaCatalog,
+  fetchFormulaCatalog,
+  fetchPaintCatalogProducts,
+  FORMULA_COMPOSITION_CATEGORIES,
+  saveFormulaMaster,
   type FormulaComponent,
+  type PaintCatalogProduct,
   type PaintFormulaMaster,
 } from "@/lib/paint-formulas"
-import { Calculator, Edit2, FlaskConical, Plus, Search, Trash2 } from "lucide-react"
+import { MX_VEHICLE_YEARS } from "@/lib/vehicle-suggestions"
+import { Calculator, Edit2, FlaskConical, Loader2, Plus, Search, Trash2 } from "lucide-react"
 import { useTranslation } from "@/components/language-context"
-import { formatMoneyDisplay, formatQuantityDisplay, proportionalCost } from "@/lib/precision-math"
+import { useSession } from "@/components/session-provider"
+import { formatMoneyDisplay, formatQuantityDisplay, numberToDecimalInput, parseQuantityInput, proportionalCost, sanitizeDecimalTyping } from "@/lib/precision-math"
+import { toast } from "@/hooks/use-toast"
+import { isUuid } from "@/lib/is-uuid"
 
 type DraftFormula = PaintFormulaMaster
 
@@ -41,49 +46,82 @@ function emptyDraft(): DraftFormula {
 
 function FormulaModal({
   initial,
+  catalogProducts,
   onSave,
   onClose,
   readOnly = false,
 }: {
   initial?: DraftFormula
-  onSave: (formula: DraftFormula) => void
+  catalogProducts: PaintCatalogProduct[]
+  onSave: (formula: DraftFormula) => Promise<void>
   onClose: () => void
   readOnly?: boolean
 }) {
   const { t, tParams, formatNumber } = useTranslation()
   const [form, setForm] = useState<DraftFormula>(initial ?? emptyDraft())
+  const [baseWeightInput, setBaseWeightInput] = useState(() =>
+    numberToDecimalInput((initial ?? emptyDraft()).baseWeight)
+  )
+  const [componentQtyInput, setComponentQtyInput] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      (initial?.components ?? []).map((c) => [
+        c.id,
+        c.baseQty > 0 ? numberToDecimalInput(c.baseQty) : "",
+      ])
+    )
+  )
   const [productSearch, setProductSearch] = useState("")
-  const isEdit = !!initial
+  const [productPickerOpen, setProductPickerOpen] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const isEdit = Boolean(initial?.id && isUuid(initial.id))
+  const productPickerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (!productPickerRef.current?.contains(e.target as Node)) {
+        setProductPickerOpen(false)
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown)
+    return () => document.removeEventListener("mousedown", onPointerDown)
+  }, [])
 
   const setField = (k: keyof DraftFormula, v: string | number) =>
     setForm((f) => ({ ...f, [k]: v as never }))
 
   const productOptions = useMemo(() => {
     const q = productSearch.toLowerCase().trim()
-    if (!q) return INVENTORY_PRODUCTS
-    return INVENTORY_PRODUCTS.filter(
-      (p) => p.code.toLowerCase().includes(q) || p.description.toLowerCase().includes(q)
-    )
-  }, [productSearch])
+    const list = q
+      ? catalogProducts.filter(
+          (p) =>
+            p.code.toLowerCase().includes(q) ||
+            p.description.toLowerCase().includes(q)
+        )
+      : catalogProducts
+    return list.slice(0, 40)
+  }, [productSearch, catalogProducts])
 
-  const addComponentFromInventory = (code: string) => {
-    const source = INVENTORY_PRODUCTS.find((p) => p.code === code)
-    if (!source) return
+  const addComponentFromInventory = (product: PaintCatalogProduct) => {
+    const newId = `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     setForm((f) => ({
       ...f,
       components: [
         ...f.components,
         {
-          id: `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          productCode: source.code,
-          description: source.description,
-          unit: source.unit,
-          stock: source.stock,
+          id: newId,
+          inventoryItemId: product.inventoryItemId,
+          productCode: product.code,
+          description: product.description,
+          unit: product.unit,
+          stock: product.stock,
           baseQty: 0,
-          costPerUnit: source.costPerUnit,
+          costPerUnit: product.costPerUnit,
         },
       ],
     }))
+    setComponentQtyInput((prev) => ({ ...prev, [newId]: "" }))
+    setProductSearch("")
+    setProductPickerOpen(false)
   }
 
   const updateComponent = (id: string, patch: Partial<FormulaComponent>) => {
@@ -95,18 +133,64 @@ function FormulaModal({
 
   const removeComponent = (id: string) => {
     setForm((f) => ({ ...f, components: f.components.filter((c) => c.id !== id) }))
+    setComponentQtyInput((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
   }
 
-  const formulaCost = computeFormulaTotalCost(form.components)
+  const resolvedComponents = useMemo(
+    () =>
+      form.components.map((c) => ({
+        ...c,
+        baseQty: parseQuantityInput(
+          componentQtyInput[c.id] ?? (c.baseQty > 0 ? numberToDecimalInput(c.baseQty) : "")
+        ),
+      })),
+    [form.components, componentQtyInput]
+  )
 
-  const handleSave = () => {
-    if (readOnly) return
-    if (!form.name.trim() || !form.baseWeight || form.components.length === 0) return
-    onSave({
-      ...form,
-      id: form.id || `formula-${Date.now()}`,
-    })
-    onClose()
+  const formulaCost = computeFormulaTotalCost(resolvedComponents)
+
+  const commitBaseWeightInput = () => {
+    const parsed = parseQuantityInput(baseWeightInput)
+    setForm((f) => ({ ...f, baseWeight: parsed > 0 ? parsed : f.baseWeight }))
+    setBaseWeightInput(numberToDecimalInput(parsed))
+  }
+
+  const commitComponentQtyInput = (id: string) => {
+    const parsed = parseQuantityInput(componentQtyInput[id] ?? "")
+    updateComponent(id, { baseQty: parsed })
+    setComponentQtyInput((prev) => ({
+      ...prev,
+      [id]: parsed > 0 ? numberToDecimalInput(parsed) : "",
+    }))
+  }
+
+  const handleSave = async () => {
+    if (readOnly || saving) return
+    const baseWeight = parseQuantityInput(baseWeightInput)
+    const components = resolvedComponents
+    if (!form.name.trim() || baseWeight <= 0 || components.length === 0) return
+    setSaving(true)
+    try {
+      await onSave({
+        ...form,
+        baseWeight,
+        components,
+        id: isUuid(form.id) ? form.id : "",
+      })
+      onClose()
+    } catch (error) {
+      toast({
+        variant: "destructive",
+        title: "Error al guardar",
+        description: error instanceof Error ? error.message : "No se pudo guardar la fórmula.",
+      })
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -171,17 +255,28 @@ function FormulaModal({
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs">{t("filters.year")}</Label>
-                  <Input value={form.year} onChange={(e) => setField("year", e.target.value)} />
+                  <Input
+                    list="formula-year-options"
+                    value={form.year}
+                    onChange={(e) => setField("year", e.target.value)}
+                    placeholder="2015–2027"
+                  />
+                  <datalist id="formula-year-options">
+                    {MX_VEHICLE_YEARS.map((y) => (
+                      <option key={y} value={y} />
+                    ))}
+                  </datalist>
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <Label className="text-xs">{t("formulas.baseWeight")}</Label>
                   <Input
-                    type="number"
-                    step="0.01"
-                    value={form.baseWeight}
-                    onChange={(e) => setField("baseWeight", Number(e.target.value) || 0)}
+                    type="text"
+                    inputMode="decimal"
+                    value={baseWeightInput}
+                    onChange={(e) => setBaseWeightInput(sanitizeDecimalTyping(e.target.value))}
+                    onBlur={commitBaseWeightInput}
                   />
                 </div>
                 <div className="space-y-1">
@@ -209,28 +304,40 @@ function FormulaModal({
             <CardTitle className="text-sm">{t("formulas.compositionTable")}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <div className="flex flex-col md:flex-row gap-2">
+            <div className="relative" ref={productPickerRef}>
               <Input
                 value={productSearch}
-                onChange={(e) => setProductSearch(e.target.value)}
+                onChange={(e) => {
+                  setProductSearch(e.target.value)
+                  setProductPickerOpen(true)
+                }}
+                onFocus={() => setProductPickerOpen(true)}
                 placeholder={t("formulas.searchInventory")}
               />
-              <select
-                className="h-10 rounded-md border border-input bg-background px-3 text-sm"
-                onChange={(e) => {
-                  if (!e.target.value) return
-                  addComponentFromInventory(e.target.value)
-                  e.currentTarget.value = ""
-                }}
-                defaultValue=""
-              >
-                <option value="">{t("formulas.addFromInventory")}</option>
-                {productOptions.map((p) => (
-                  <option key={p.code} value={p.code}>
-                    {p.code} - {p.description}
-                  </option>
-                ))}
-              </select>
+              {productPickerOpen && productOptions.length > 0 && (
+                <div className="absolute z-20 left-0 right-0 top-full mt-1 max-h-48 overflow-y-auto rounded-lg border border-border bg-card shadow-lg">
+                  {productOptions.map((p) => (
+                    <button
+                      key={p.inventoryItemId}
+                      type="button"
+                      className="w-full text-left px-3 py-2.5 text-sm hover:bg-secondary border-b border-border/50 last:border-0"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => addComponentFromInventory(p)}
+                    >
+                      <span className="font-mono text-xs text-primary">{p.code}</span>
+                      <span className="text-muted-foreground"> · {p.description}</span>
+                      <span className="block text-[11px] text-muted-foreground mt-0.5">
+                        Stock: {formatNumber(p.stock)} {p.unit} · {formatMoneyDisplay(p.costPerUnit)}/u
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {productPickerOpen && catalogProducts.length === 0 && (
+                <p className="text-xs text-muted-foreground mt-2 px-1">
+                  No hay productos en inventario para esta organización. Regístrelos en Inventario primero.
+                </p>
+              )}
             </div>
             <div className="overflow-x-auto rounded-lg border border-border">
               <table className="w-full text-sm min-w-[900px]">
@@ -272,15 +379,32 @@ function FormulaModal({
                         </td>
                         <td className="px-3 py-2">
                           <Input
-                            type="number"
-                            step="0.01"
-                            value={c.baseQty}
-                            onChange={(e) => updateComponent(c.id, { baseQty: Number(e.target.value) || 0 })}
+                            type="text"
+                            inputMode="decimal"
+                            value={
+                              componentQtyInput[c.id] ??
+                              (c.baseQty > 0 ? numberToDecimalInput(c.baseQty) : "")
+                            }
+                            onChange={(e) =>
+                              setComponentQtyInput((prev) => ({
+                                ...prev,
+                                [c.id]: sanitizeDecimalTyping(e.target.value),
+                              }))
+                            }
+                            onBlur={() => commitComponentQtyInput(c.id)}
                             className="h-8 text-right"
                           />
                         </td>
                         <td className="px-3 py-2 text-right font-semibold">
-                          {formatMoneyDisplay(proportionalCost(c.baseQty, c.costPerUnit))}
+                          {formatMoneyDisplay(
+                            proportionalCost(
+                              parseQuantityInput(
+                                componentQtyInput[c.id] ??
+                                  (c.baseQty > 0 ? numberToDecimalInput(c.baseQty) : "")
+                              ),
+                              c.costPerUnit
+                            )
+                          )}
                         </td>
                         <td className="px-2 py-2">
                           <Button size="icon" variant="ghost" className="w-7 h-7" onClick={() => removeComponent(c.id)}>
@@ -299,29 +423,77 @@ function FormulaModal({
       </div>
 
       <div className="shrink-0 border-t border-border bg-card px-4 py-3 md:px-6 flex justify-end gap-2">
-        <Button variant="ghost" onClick={onClose}>
+        <Button variant="ghost" onClick={onClose} disabled={saving}>
           {t("buttons.cancel")}
         </Button>
-        {!readOnly && <Button onClick={handleSave}>{t("formulas.saveMaster")}</Button>}
+        {!readOnly && (
+          <Button onClick={handleSave} disabled={saving}>
+            {saving ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
+            {saving ? "Cargando…" : t("formulas.saveMaster")}
+          </Button>
+        )}
       </div>
     </div>
   )
 }
 
-export function FormulasTechnicalView({ readOnly = false }: { readOnly?: boolean }) {
+export function FormulasTechnicalView({
+  organizationId,
+  workshopId,
+  readOnly = false,
+}: {
+  organizationId: string
+  workshopId?: string
+  readOnly?: boolean
+}) {
   const { t, tParams } = useTranslation()
-  const [formulas, setFormulas] = useState<PaintFormulaMaster[]>(() => readFormulaCatalog())
+  const session = useSession()
+  const scopedOrganizationId = session.organizationId
+  const [formulas, setFormulas] = useState<PaintFormulaMaster[]>([])
+  const [catalogProducts, setCatalogProducts] = useState<PaintCatalogProduct[]>([])
   const [search, setSearch] = useState("")
   const [current, setCurrent] = useState<PaintFormulaMaster | null>(null)
   const [openModal, setOpenModal] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    if (formulas.length === 0) {
-      writeFormulaCatalog(SAMPLE_FORMULA_CATALOG)
+    if (!isUuid(scopedOrganizationId)) {
+      setFormulas([])
+      setCatalogProducts([])
       return
     }
-    writeFormulaCatalog(formulas)
-  }, [formulas])
+    if (organizationId && organizationId !== scopedOrganizationId) {
+      console.error("[formulas] organizationId no coincide con la sesión activa")
+      setFormulas([])
+      setCatalogProducts([])
+      return
+    }
+
+    let cancelled = false
+    async function load() {
+      try {
+        const [catalog, products] = await Promise.all([
+          fetchFormulaCatalog(scopedOrganizationId, workshopId),
+          fetchPaintCatalogProducts(scopedOrganizationId, workshopId, {
+            categories: FORMULA_COMPOSITION_CATEGORIES,
+          }),
+        ])
+        if (!cancelled) {
+          setFormulas(catalog)
+          setCatalogProducts(products)
+        }
+      } catch {
+        if (!cancelled) {
+          setFormulas([])
+          setCatalogProducts([])
+        }
+      }
+    }
+    load()
+    return () => {
+      cancelled = true
+    }
+  }, [scopedOrganizationId, organizationId, workshopId])
 
   const filtered = useMemo(() => {
     const q = search.toLowerCase().trim()
@@ -344,12 +516,24 @@ export function FormulasTechnicalView({ readOnly = false }: { readOnly?: boolean
     setOpenModal(true)
   }
 
-  const saveFormula = (payload: PaintFormulaMaster) => {
-    setFormulas((prev) => {
-      const exists = prev.some((f) => f.id === payload.id)
-      if (exists) return prev.map((f) => (f.id === payload.id ? payload : f))
-      return [payload, ...prev]
-    })
+  const saveFormula = async (payload: PaintFormulaMaster) => {
+    if (!isUuid(scopedOrganizationId)) return
+    setSaving(true)
+    try {
+      const saved = await saveFormulaMaster(scopedOrganizationId, payload, workshopId)
+      setFormulas((prev) => {
+        const exists = prev.some((f) => f.id === saved.id)
+        if (exists) return prev.map((f) => (f.id === saved.id ? saved : f))
+        return [saved, ...prev]
+      })
+      toast({
+        title: "¡Registro guardado!",
+        description: `La fórmula «${saved.name}» quedó registrada en la nube.`,
+        className: "border-emerald-500/40 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-50",
+      })
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -455,9 +639,10 @@ export function FormulasTechnicalView({ readOnly = false }: { readOnly?: boolean
       {openModal && (
         <FormulaModal
           initial={current ?? undefined}
+          catalogProducts={catalogProducts}
           onSave={saveFormula}
           onClose={() => setOpenModal(false)}
-          readOnly={readOnly}
+          readOnly={readOnly || saving}
         />
       )}
     </div>

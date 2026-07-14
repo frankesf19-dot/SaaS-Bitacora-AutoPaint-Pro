@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useMemo, useEffect } from "react"
+import { useState, useMemo, useEffect, useCallback } from "react"
 import { useTranslation } from "@/components/language-context"
 import {
   add,
@@ -16,6 +16,11 @@ import {
   proportionalCost,
 } from "@/lib/precision-math"
 import { translateCategory } from "@/lib/i18n/display-helpers"
+import {
+  getInventoryStockStatus,
+  STOCK_STATUS_BADGE_CONFIG,
+  type InventoryStockStatus,
+} from "@/lib/inventory-stock-status"
 import { cn } from "@/lib/utils"
 import {
   Search,
@@ -28,8 +33,8 @@ import {
   ArrowUpDown,
   ClipboardCheck,
   X,
-  Printer,
   Lock,
+  Loader2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -37,18 +42,26 @@ import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import {
-  readInventoryForBranch,
-  writeInventoryForBranch,
+  applyAuditAdjustments,
+  deleteInventoryItem,
+  fetchInventoryItems,
+  upsertInventoryItem,
   type InventoryItem,
 } from "@/lib/inventory-store"
 import type { UserRole } from "@/lib/session-types"
+import { ROLE_ADMINISTRADOR, ROLE_DISTRIBUIDOR } from "@/lib/session-types"
 import { can } from "@/lib/permissions"
-import { MOCK_BRANCHES } from "@/lib/multi-site-mock"
+import { PIN_LENGTH } from "@/lib/auth-pin"
+import { toast } from "@/hooks/use-toast"
+import { useSession } from "@/components/session-provider"
+import { isUuid } from "@/lib/is-uuid"
+import { SUPPLY_TYPE_OPTIONS } from "@/lib/supply-types"
+import type { SupplyType } from "@/lib/supply-types"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type InventoryPersona = "admin" | "pintor" | "supervisor"
-type StockStatus = "ok" | "low" | "critical"
+type StockStatus = InventoryStockStatus
 
 type AdjustmentReason = "merma" | "error_registro" | "caducidad" | "otro"
 
@@ -64,171 +77,26 @@ function parsePhysicalInput(s: string): number | null {
   return parsePhysicalStockInput(s)
 }
 
-/** PIN de ejemplo por rol para autorizar ajustes (demo) */
-const MOCK_ROLE_PIN: Partial<Record<InventoryPersona, string>> = {
-  admin: "1234",
-  supervisor: "5678",
+function parseDecimalInput(raw: string): number {
+  const normalized = raw.trim().replace(",", ".")
+  if (!normalized) return 0
+  const value = Number(normalized)
+  return Number.isFinite(value) ? value : 0
+}
+
+function resolveActiveWorkshopId(
+  operationalBranchId: string | null,
+  personaHomeBranchId: string | null
+): string | null {
+  const candidate = operationalBranchId ?? personaHomeBranchId
+  return candidate && isUuid(candidate) ? candidate : null
 }
 
 const CATEGORIES = ["Todos", "Pintura", "Barniz", "Diluyentes", "Abrasivos", "Adhesivos", "Selladores", "Pigmentos", "Aditivos"]
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function getStatus(item: InventoryItem): StockStatus {
-  const ratio = item.quantity / item.minStock
-  if (ratio <= 0.5) return "critical"
-  if (ratio <= 1.0) return "low"
-  return "ok"
-}
-
-const STATUS_CONFIG: Record<StockStatus, { labelKey: string; color: string; bg: string; icon: React.ElementType }> = {
-  ok: { labelKey: "status.ok", color: "text-emerald-400", bg: "bg-emerald-500/10 border-emerald-500/30", icon: CheckCircle2 },
-  low: { labelKey: "status.low", color: "text-amber-400", bg: "bg-amber-500/10 border-amber-500/30", icon: AlertTriangle },
-  critical: { labelKey: "status.critical", color: "text-red-400", bg: "bg-red-500/10 border-red-500/30", icon: AlertTriangle },
-}
-
-function workshopNameFor(branchId: string) {
-  return MOCK_BRANCHES.find((b) => b.id === branchId)?.name ?? "Taller Auto Paint Pro"
-}
-
-function escapeHtml(s: string) {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-}
-
-function openInventoryPrintWindow(title: string, bodyInnerHtml: string, landscape = false) {
-  const w = window.open("", "_blank")
-  if (!w) return
-  const pageSize = landscape ? "A4 landscape" : "A4 portrait"
-  w.document.open()
-  w.document.write(`<!DOCTYPE html>
-<html lang="es">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(title)}</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" />
-  <style>
-    * { box-sizing: border-box; }
-    body { font-family: Inter, ui-sans-serif, system-ui, sans-serif; padding: 16px 20px; color: #18181b; font-size: 11px; line-height: 1.4; }
-    h1 { font-size: 16px; font-weight: 700; margin: 0 0 4px 0; letter-spacing: -0.02em; }
-    .meta { color: #71717a; font-size: 10px; margin-bottom: 14px; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { border: 1px solid #d4d4d8; padding: 6px 8px; vertical-align: top; }
-    th { background: #f4f4f5; font-weight: 600; text-align: left; font-size: 9px; text-transform: uppercase; letter-spacing: 0.04em; color: #52525b; }
-    .num { text-align: right; font-variant-numeric: tabular-nums; }
-    .blank { min-height: 28px; background: #fafafa; }
-    .note { font-size: 9px; color: #71717a; margin-top: 12px; padding-top: 8px; border-top: 1px solid #e4e4e7; }
-    .screen-only { margin-top: 14px; padding: 10px 12px; background: #f4f4f5; border-radius: 8px; font-size: 10px; color: #52525b; }
-    @page { size: ${pageSize}; margin: 10mm; }
-    @media print {
-      body { padding: 0; }
-      .screen-only { display: none !important; }
-    }
-  </style>
-</head>
-<body>
-${bodyInnerHtml}
-<p class="screen-only">Tras imprimir o cancelar el diálogo, esta vista permanece abierta. Cierre la pestaña cuando ya no la necesite.</p>
-</body>
-</html>`)
-  w.document.close()
-  w.focus()
-  window.setTimeout(() => {
-    w.print()
-  }, 200)
-}
-
-/** Reporte completo: stock teórico, costos y proveedor (solo lectura). */
-function printInventoryReport(items: InventoryItem[], workshopLabel: string) {
-  const fecha = new Date().toLocaleString("es-MX", { dateStyle: "long", timeStyle: "short" })
-  const rows = items
-    .map((item, idx) => {
-      const lineValue = proportionalCost(item.quantity, item.costPerUnit)
-      const status = getStatus(item)
-      const st = STATUS_CONFIG[status]
-      return `<tr>
-        <td class="num">${idx + 1}</td>
-        <td>${escapeHtml(item.name)}</td>
-        <td>${escapeHtml(item.category)}</td>
-        <td class="num">${formatQuantityDisplay(item.quantity, 3)}</td>
-        <td>${escapeHtml(item.unit)}</td>
-        <td class="num">${formatQuantityDisplay(item.minStock, 3)}</td>
-        <td class="num">$${formatUnitCostDisplay(item.costPerUnit)}</td>
-        <td class="num">${formatMoneyDisplay(lineValue, 4, 2)}</td>
-        <td>${escapeHtml(item.supplier)}</td>
-        <td>${escapeHtml(st.label)}</td>
-      </tr>`
-    })
-    .join("")
-  const html = `
-    <h1>Reporte de inventario teórico</h1>
-    <p class="meta">${escapeHtml(workshopLabel)} · Generado: ${escapeHtml(fecha)} · ${items.length} producto(s)</p>
-    <table>
-      <thead>
-        <tr>
-          <th>#</th>
-          <th>Producto</th>
-          <th>Categoría</th>
-          <th class="num">Stock teórico</th>
-          <th>Unidad</th>
-          <th class="num">Stock mín.</th>
-          <th class="num">Costo / u</th>
-          <th class="num">Valor línea</th>
-          <th>Proveedor</th>
-          <th>Estado</th>
-        </tr>
-      </thead>
-      <tbody>${rows}</tbody>
-    </table>
-    <p class="note">Documento informativo según el sistema. No modifica inventario.</p>
-  `
-  openInventoryPrintWindow("Reporte de inventario", html, false)
-}
-
-/** Hoja para conteo en almacén: stock del sistema + celdas vacías para conteo físico manual. */
-function printPhysicalCountSheet(items: InventoryItem[], workshopLabel: string) {
-  const fecha = new Date().toLocaleString("es-MX", { dateStyle: "long", timeStyle: "short" })
-  const rows = items
-    .map((item, idx) => {
-      return `<tr>
-        <td class="num">${idx + 1}</td>
-        <td>${escapeHtml(item.name)}</td>
-        <td>${escapeHtml(item.category)}</td>
-        <td class="num">${formatQuantityDisplay(item.quantity, 3)}</td>
-        <td>${escapeHtml(item.unit)}</td>
-        <td class="num blank">&nbsp;</td>
-        <td class="num blank">&nbsp;</td>
-        <td class="blank">&nbsp;</td>
-      </tr>`
-    })
-    .join("")
-  const html = `
-    <h1>Hoja de conteo físico (inventario teórico)</h1>
-    <p class="meta">${escapeHtml(workshopLabel)} · ${escapeHtml(fecha)} · Complete el conteo en almacén y transcriba al sistema cuando tenga acceso.</p>
-    <table>
-      <thead>
-        <tr>
-          <th>#</th>
-          <th>Producto</th>
-          <th>Categoría</th>
-          <th class="num">Stock teórico (sistema)</th>
-          <th>Unidad</th>
-          <th class="num">Conteo físico</th>
-          <th class="num">Diferencia</th>
-          <th>Motivo / notas</th>
-        </tr>
-      </thead>
-      <tbody>${rows}</tbody>
-    </table>
-    <p class="note">Utilice esta hoja cuando trabaje desde un equipo sin acceso al sistema. Las columnas vacías son para anotar el conteo real en estante.</p>
-  `
-  openInventoryPrintWindow("Hoja de conteo físico", html, true)
-}
+const STATUS_CONFIG = STOCK_STATUS_BADGE_CONFIG
 
 // ─── Edit Modal ───────────────────────────────────────────────────────────────
 
@@ -238,12 +106,30 @@ function EditModal({
   onClose,
 }: {
   item: InventoryItem
-  onSave: (updated: InventoryItem) => void
+  onSave: (updated: InventoryItem) => Promise<void>
   onClose: () => void
 }) {
   const { t } = useTranslation()
   const [form, setForm] = useState(item)
+  const [saving, setSaving] = useState(false)
   const set = (k: keyof InventoryItem) => (v: string | number) => setForm(f => ({ ...f, [k]: v }))
+
+  const handleSave = async () => {
+    if (saving) return
+    setSaving(true)
+    try {
+      await onSave(form)
+      onClose()
+    } catch (error) {
+      toast({
+        variant: "destructive",
+        title: "Error al guardar",
+        description: error instanceof Error ? error.message : "No se pudo actualizar el producto.",
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4">
@@ -253,14 +139,34 @@ function EditModal({
           <p className="text-xs text-muted-foreground mt-0.5">{t("inventory.editProductSub")}</p>
         </div>
         <div className="px-6 py-5 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.productCode")}</Label>
+              <Input
+                value={form.productCode ?? ""}
+                onChange={e => set("productCode")(e.target.value)}
+                placeholder={t("inventory.productCodePlaceholder")}
+                className="bg-secondary border-border focus-visible:ring-primary font-mono text-sm"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.name")}</Label>
+              <Input value={form.name} onChange={e => set("name")(e.target.value)} className="bg-secondary border-border focus-visible:ring-primary" />
+            </div>
+          </div>
           <div className="space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.name")}</Label>
-            <Input value={form.name} onChange={e => set("name")(e.target.value)} className="bg-secondary border-border focus-visible:ring-primary" />
+            <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.supplier")}</Label>
+            <Input
+              value={form.supplier}
+              onChange={e => set("supplier")(e.target.value)}
+              placeholder={t("inventory.supplierPlaceholder")}
+              className="bg-secondary border-border focus-visible:ring-primary"
+            />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.quantity")}</Label>
-              <Input type="number" step="0.01" value={form.quantity} onChange={e => set("quantity")(parseFloat(e.target.value))} className="bg-secondary border-border focus-visible:ring-primary" />
+              <Input type="number" step="any" min="0" value={form.quantity} onChange={e => set("quantity")(parseDecimalInput(e.target.value))} className="bg-secondary border-border focus-visible:ring-primary" />
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.unit")}</Label>
@@ -270,17 +176,45 @@ function EditModal({
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.minStock")}</Label>
-              <Input type="number" step="0.01" value={form.minStock} onChange={e => set("minStock")(parseFloat(e.target.value))} className="bg-secondary border-border focus-visible:ring-primary" />
+              <Input type="number" step="any" min="0" value={form.minStock} onChange={e => set("minStock")(parseDecimalInput(e.target.value))} className="bg-secondary border-border focus-visible:ring-primary" />
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.costPerUnit")}</Label>
-              <Input type="number" step="0.01" value={form.costPerUnit} onChange={e => set("costPerUnit")(parseFloat(e.target.value))} className="bg-secondary border-border focus-visible:ring-primary" />
+              <Input type="number" step="any" min="0" inputMode="decimal" value={form.costPerUnit} onChange={e => set("costPerUnit")(parseDecimalInput(e.target.value))} className="bg-secondary border-border focus-visible:ring-primary" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Tipo de insumo</Label>
+              <select
+                value={form.supplyType ?? "SISTEMA_PRINCIPAL"}
+                onChange={(e) => setForm((f) => ({ ...f, supplyType: e.target.value as SupplyType }))}
+                className="w-full h-9 rounded-md border border-border bg-secondary text-sm px-2"
+              >
+                {SUPPLY_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Relación de mezcla</Label>
+              <Input
+                value={form.mixingRatio ?? ""}
+                onChange={(e) => setForm((f) => ({ ...f, mixingRatio: e.target.value }))}
+                placeholder="Ej. 2:1"
+                className="bg-secondary border-border focus-visible:ring-primary"
+              />
             </div>
           </div>
         </div>
         <div className="px-6 pb-5 flex gap-3 justify-end">
-          <Button variant="ghost" onClick={onClose} className="text-muted-foreground hover:text-foreground">{t("buttons.cancel")}</Button>
-          <Button onClick={() => onSave(form)} className="bg-primary text-primary-foreground hover:bg-primary/90">{t("buttons.saveChanges")}</Button>
+          <Button variant="ghost" onClick={onClose} disabled={saving} className="text-muted-foreground hover:text-foreground">{t("buttons.cancel")}</Button>
+          <Button onClick={handleSave} disabled={saving} className="bg-primary text-primary-foreground hover:bg-primary/90">
+            {saving ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
+            {saving ? "Cargando…" : t("buttons.saveChanges")}
+          </Button>
         </div>
       </div>
     </div>
@@ -288,33 +222,47 @@ function EditModal({
 }
 
 function NewProductModal({
+  workshopId,
+  workshopLabel,
   onCreate,
   onClose,
 }: {
-  onCreate: (item: InventoryItem) => void
+  workshopId: string
+  workshopLabel: string
+  onCreate: (item: Omit<InventoryItem, "id">, workshopId: string) => Promise<void>
   onClose: () => void
 }) {
   const { t } = useTranslation()
-  const [form, setForm] = useState<InventoryItem>({
-    id: "",
+  const [saving, setSaving] = useState(false)
+  const [form, setForm] = useState<Omit<InventoryItem, "id">>({
     name: "",
+    productCode: "",
     category: "Pintura",
     quantity: 0,
     unit: "ml",
     minStock: 0,
     costPerUnit: 0,
     supplier: "",
+    supplyType: "SISTEMA_PRINCIPAL",
+    mixingRatio: "",
   })
-  const set = (k: keyof InventoryItem) => (v: string | number) => setForm(f => ({ ...f, [k]: v }))
+  const set = (k: keyof Omit<InventoryItem, "id">) => (v: string | number) => setForm(f => ({ ...f, [k]: v }))
 
-  const handleSave = () => {
-    if (!form.name) return
-    const next: InventoryItem = {
-      ...form,
-      id: `new-${Date.now()}`,
+  const handleSave = async () => {
+    if (!form.name.trim() || saving) return
+    setSaving(true)
+    try {
+      await onCreate(form, workshopId)
+      onClose()
+    } catch (error) {
+      toast({
+        variant: "destructive",
+        title: "Error al guardar",
+        description: error instanceof Error ? error.message : "No se pudo crear el producto.",
+      })
+    } finally {
+      setSaving(false)
     }
-    onCreate(next)
-    onClose()
   }
 
   return (
@@ -323,16 +271,30 @@ function NewProductModal({
         <div className="px-6 py-5 border-b border-border">
           <h3 className="text-base font-bold text-foreground">{t("inventory.newProduct")}</h3>
           <p className="text-xs text-muted-foreground mt-0.5">{t("inventory.newProductSub")}</p>
+          <p className="text-xs text-primary font-medium mt-2">
+            Sede: {workshopLabel}
+          </p>
         </div>
         <div className="px-6 py-5 space-y-4">
-          <div className="space-y-1.5">
-            <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.name")}</Label>
-            <Input
-              value={form.name}
-              onChange={e => set("name")(e.target.value)}
-              placeholder={t("inventory.namePlaceholder")}
-              className="bg-secondary border-border focus-visible:ring-primary"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.productCode")}</Label>
+              <Input
+                value={form.productCode ?? ""}
+                onChange={e => set("productCode")(e.target.value)}
+                placeholder={t("inventory.productCodePlaceholder")}
+                className="bg-secondary border-border focus-visible:ring-primary font-mono text-sm"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.name")}</Label>
+              <Input
+                value={form.name}
+                onChange={e => set("name")(e.target.value)}
+                placeholder={t("inventory.namePlaceholder")}
+                className="bg-secondary border-border focus-visible:ring-primary"
+              />
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
@@ -361,12 +323,38 @@ function NewProductModal({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Tipo de insumo</Label>
+              <select
+                value={form.supplyType}
+                onChange={(e) => set("supplyType")(e.target.value as SupplyType)}
+                className="w-full h-9 rounded-md border border-border bg-secondary text-sm px-2"
+              >
+                {SUPPLY_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Relación de mezcla</Label>
+              <Input
+                value={form.mixingRatio}
+                onChange={(e) => set("mixingRatio")(e.target.value)}
+                placeholder="Ej. 2:1 o 4:1 + 10%"
+                className="bg-secondary border-border focus-visible:ring-primary"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
               <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.initialQty")}</Label>
               <Input
                 type="number"
-                step="0.01"
+                step="any"
+                min="0"
                 value={form.quantity}
-                onChange={e => set("quantity")(parseFloat(e.target.value) || 0)}
+                onChange={e => set("quantity")(parseDecimalInput(e.target.value))}
                 className="bg-secondary border-border focus-visible:ring-primary"
               />
             </div>
@@ -385,9 +373,10 @@ function NewProductModal({
               <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.minStock")}</Label>
               <Input
                 type="number"
-                step="0.01"
+                step="any"
+                min="0"
                 value={form.minStock}
-                onChange={e => set("minStock")(parseFloat(e.target.value) || 0)}
+                onChange={e => set("minStock")(parseDecimalInput(e.target.value))}
                 className="bg-secondary border-border focus-visible:ring-primary"
               />
             </div>
@@ -395,20 +384,23 @@ function NewProductModal({
               <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">{t("inventory.costPerUnit")}</Label>
               <Input
                 type="number"
-                step="0.01"
+                step="any"
+                min="0"
+                inputMode="decimal"
                 value={form.costPerUnit}
-                onChange={e => set("costPerUnit")(parseFloat(e.target.value) || 0)}
+                onChange={e => set("costPerUnit")(parseDecimalInput(e.target.value))}
                 className="bg-secondary border-border focus-visible:ring-primary"
               />
             </div>
           </div>
         </div>
         <div className="px-6 pb-5 flex gap-3 justify-end">
-          <Button variant="ghost" onClick={onClose} className="text-muted-foreground hover:text-foreground">
+          <Button variant="ghost" onClick={onClose} disabled={saving} className="text-muted-foreground hover:text-foreground">
             {t("buttons.cancel")}
           </Button>
-          <Button onClick={handleSave} className="bg-primary text-primary-foreground hover:bg-primary/90">
-            {t("inventory.saveProduct")}
+          <Button onClick={handleSave} disabled={saving || !form.name.trim()} className="bg-primary text-primary-foreground hover:bg-primary/90">
+            {saving ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
+            {saving ? "Cargando…" : t("inventory.saveProduct")}
           </Button>
         </div>
       </div>
@@ -420,67 +412,18 @@ function NewProductModal({
 
 type AuditRowState = Record<string, { physical: string; reason: AdjustmentReason }>
 
-/** Borrador de la sesión de auditoría abierta en pantalla (para archivo o revisión). */
-function printAuditDraft(items: InventoryItem[], rows: AuditRowState, workshopLabel: string) {
-  const fecha = new Date().toLocaleString("es-MX", { dateStyle: "long", timeStyle: "short" })
-  const body = items
-    .map((item, idx) => {
-      const phys = parsePhysicalInput(rows[item.id]?.physical ?? "")
-      const theoretical = item.quantity
-      const diff = phys === null ? null : auditStockDifference(phys, theoretical)
-      const physStr = phys === null ? "—" : formatQuantityDisplay(phys, 3)
-      const diffStr = diff === null ? "—" : formatAuditDifferenceDisplay(diff, 3)
-      const reasonLabel =
-        ADJUSTMENT_REASONS.find((r) => r.value === rows[item.id]?.reason)?.label ?? "—"
-      return `<tr>
-        <td class="num">${idx + 1}</td>
-        <td>${escapeHtml(item.name)}</td>
-        <td>${escapeHtml(item.category)}</td>
-        <td class="num">${formatQuantityDisplay(theoretical, 3)}</td>
-        <td>${escapeHtml(item.unit)}</td>
-        <td class="num">${physStr}</td>
-        <td class="num">${diffStr}</td>
-        <td>${escapeHtml(reasonLabel)}</td>
-      </tr>`
-    })
-    .join("")
-  const html = `
-    <h1>Borrador — Auditoría física</h1>
-    <p class="meta">${escapeHtml(workshopLabel)} · ${escapeHtml(fecha)} · No aplicado aún al sistema</p>
-    <table>
-      <thead>
-        <tr>
-          <th>#</th>
-          <th>Producto</th>
-          <th>Categoría</th>
-          <th class="num">Stock teórico</th>
-          <th>Unidad</th>
-          <th class="num">Stock físico (capturado)</th>
-          <th class="num">Diferencia</th>
-          <th>Motivo de ajuste</th>
-        </tr>
-      </thead>
-      <tbody>${body}</tbody>
-    </table>
-    <p class="note">Borrador de trabajo. El inventario del sistema no cambia hasta usar &quot;Finalizar y ajustar inventario&quot;.</p>
-  `
-  openInventoryPrintWindow("Borrador de auditoría", html, true)
-}
-
 function PhysicalAuditModal({
   items,
   open,
   onClose,
   onComplete,
   userRole,
-  workshopLabel,
 }: {
   items: InventoryItem[]
   open: boolean
   onClose: () => void
   onComplete: (args: { nextItems: InventoryItem[]; adjustedCount: number }) => void
   userRole: InventoryPersona
-  workshopLabel: string
 }) {
   const { t, tParams, formatNumber } = useTranslation()
   const [rows, setRows] = useState<AuditRowState>({})
@@ -540,12 +483,7 @@ function PhysicalAuditModal({
   }
 
   const handleConfirmWithPin = () => {
-    const expected = MOCK_ROLE_PIN[userRole]
-    if (!expected) {
-      setPinError(true)
-      return
-    }
-    if (pin !== expected) {
+    if (pin.length !== PIN_LENGTH) {
       setPinError(true)
       return
     }
@@ -573,15 +511,6 @@ function PhysicalAuditModal({
           </div>
         </div>
         <div className="flex flex-wrap gap-2 shrink-0 md:justify-end">
-          <Button
-            type="button"
-            variant="outline"
-            className="border-border"
-            onClick={() => printAuditDraft(items, rows, workshopLabel)}
-          >
-            <Printer className="w-4 h-4 mr-2 shrink-0" />
-            {t("inventory.printDraft")}
-          </Button>
           <Button type="button" variant="outline" className="border-border" onClick={onClose}>
             <X className="w-4 h-4 mr-2" />
             {t("buttons.close")}
@@ -773,7 +702,7 @@ function PhysicalAuditModal({
                 type="button"
                 className="bg-primary text-primary-foreground hover:bg-primary/90 min-h-11"
                 onClick={handleConfirmWithPin}
-                disabled={pin.length < 4}
+                disabled={pin.length !== PIN_LENGTH}
               >
                 {t("inventory.confirmApplyAdjust")}
               </Button>
@@ -789,8 +718,8 @@ function PhysicalAuditModal({
 
 function InventoryKPIs({ items }: { items: InventoryItem[] }) {
   const { t, tParams, formatCurrency } = useTranslation()
-  const low = items.filter(i => getStatus(i) !== "ok").length
-  const critical = items.filter(i => getStatus(i) === "critical").length
+  const low = items.filter((i) => getInventoryStockStatus(i.quantity, i.minStock) !== "ok").length
+  const critical = items.filter((i) => getInventoryStockStatus(i.quantity, i.minStock) === "critical").length
   const totalValue = add(...items.map((i) => proportionalCost(i.quantity, i.costPerUnit)))
 
   return (
@@ -815,14 +744,34 @@ function InventoryKPIs({ items }: { items: InventoryItem[] }) {
 
 // ─── Main View ────────────────────────────────────────────────────────────────
 
-export function InventoryView({ branchId, userRole }: { branchId: string; userRole: UserRole }) {
+export function InventoryView({
+  organizationId,
+  userId,
+  workshopLabel,
+  userRole,
+}: {
+  organizationId: string
+  userId: string
+  workshopLabel: string
+  userRole: UserRole
+}) {
+  const session = useSession()
   const { t, tParams, formatCurrency, formatNumber } = useTranslation()
-  const workshopLabel = workshopNameFor(branchId)
+  const activeWorkshopId = resolveActiveWorkshopId(
+    session.operationalBranchId,
+    session.personaHomeBranchId
+  )
+  const activeWorkshopLabel = session.displayBranchName || workshopLabel
   const auditPersona: InventoryPersona = userRole === "DISTRIBUIDOR" ? "admin" : "supervisor"
   const canEditStock = can(userRole, "inventory.edit_stock")
   const canAudit = can(userRole, "inventory.audit")
-  const canAddProduct = can(userRole, "inventory.add_product")
+  const canAddProduct =
+    userRole === ROLE_ADMINISTRADOR ||
+    userRole === ROLE_DISTRIBUIDOR ||
+    can(userRole, "inventory.add_product")
   const canDeleteProduct = can(userRole, "inventory.delete_product")
+  const readOnlyConsulta =
+    can(userRole, "inventory.view") && !canEditStock && !canAddProduct && !canAudit
 
   const [items, setItems] = useState<InventoryItem[]>([])
   const [search, setSearch] = useState("")
@@ -835,24 +784,61 @@ export function InventoryView({ branchId, userRole }: { branchId: string; userRo
   const [sortKey, setSortKey] = useState<keyof InventoryItem>("name")
   const [sortAsc, setSortAsc] = useState(true)
 
-  useEffect(() => {
-    setItems(readInventoryForBranch(branchId))
-  }, [branchId])
-
-  useEffect(() => {
-    if (items.length === 0) return
-    writeInventoryForBranch(branchId, items)
-  }, [items, branchId])
-
-  useEffect(() => {
-    const sync = () => setItems(readInventoryForBranch(branchId))
-    window.addEventListener("focus", sync)
-    window.addEventListener("storage", sync)
-    return () => {
-      window.removeEventListener("focus", sync)
-      window.removeEventListener("storage", sync)
+  const ensureActiveWorkshop = useCallback(() => {
+    const liveId = resolveActiveWorkshopId(
+      session.operationalBranchId,
+      session.personaHomeBranchId
+    )
+    if (!liveId) {
+      toast({
+        variant: "destructive",
+        title: "Seleccione una sede",
+        description:
+          userRole === ROLE_DISTRIBUIDOR
+            ? "Elija una sede en el encabezado (no «Total red») antes de agregar productos."
+            : "Su perfil no tiene una sede asignada. Contacte al administrador.",
+      })
+      return null
     }
-  }, [branchId])
+    return liveId
+  }, [session.operationalBranchId, session.personaHomeBranchId, userRole])
+
+  const openNewProductModal = useCallback(() => {
+    if (!ensureActiveWorkshop()) return
+    setNewModalOpen(true)
+  }, [ensureActiveWorkshop])
+
+  useEffect(() => {
+    if (!activeWorkshopId) {
+      setItems([])
+      return
+    }
+    let cancelled = false
+    fetchInventoryItems(organizationId, activeWorkshopId)
+      .then((data) => {
+        if (!cancelled) setItems(data)
+      })
+      .catch(() => {
+        if (!cancelled) setItems([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [organizationId, activeWorkshopId])
+
+  const createProduct = async (item: Omit<InventoryItem, "id">, workshopId: string) => {
+    const liveWorkshopId = ensureActiveWorkshop() ?? workshopId
+    if (!isUuid(liveWorkshopId)) {
+      throw new Error("Seleccione una sede en el encabezado antes de guardar.")
+    }
+    const saved = await upsertInventoryItem(organizationId, liveWorkshopId, item)
+    setItems((prev) => [...prev, saved])
+    toast({
+      title: "¡Registro guardado!",
+      description: `${saved.name} se agregó al inventario de ${activeWorkshopLabel}.`,
+      className: "border-emerald-500/40 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-50",
+    })
+  }
 
   const toggleSort = (key: keyof InventoryItem) => {
     if (sortKey === key) setSortAsc(a => !a)
@@ -876,13 +862,22 @@ export function InventoryView({ branchId, userRole }: { branchId: string; userRo
       return 0
     })
 
-  const saveEdit = (updated: InventoryItem) => {
-    setItems(prev => prev.map(i => (i.id === updated.id ? updated : i)))
+  const saveEdit = async (updated: InventoryItem) => {
+    const workshopId = ensureActiveWorkshop()
+    if (!workshopId) return
+    const saved = await upsertInventoryItem(organizationId, workshopId, updated)
+    setItems((prev) => prev.map((i) => (i.id === saved.id ? saved : i)))
     setEditItem(null)
+    toast({
+      title: "¡Registro guardado!",
+      description: `${saved.name} se actualizó correctamente.`,
+      className: "border-emerald-500/40 bg-emerald-50 text-emerald-950 dark:bg-emerald-950/40 dark:text-emerald-50",
+    })
   }
 
-  const deleteItem = (id: string) => {
-    setItems(prev => prev.filter(i => i.id !== id))
+  const deleteItem = async (id: string) => {
+    await deleteInventoryItem(organizationId, id)
+    setItems((prev) => prev.filter((i) => i.id !== id))
   }
 
   useEffect(() => {
@@ -891,16 +886,34 @@ export function InventoryView({ branchId, userRole }: { branchId: string; userRo
     return () => window.clearTimeout(t)
   }, [inventoryToast])
 
-  const handleAuditComplete = ({
+  const handleAuditComplete = async ({
     nextItems,
     adjustedCount,
   }: {
     nextItems: InventoryItem[]
     adjustedCount: number
   }) => {
-    setItems(nextItems)
+    const adjustments = nextItems
+      .map((item) => {
+        const prev = items.find((i) => i.id === item.id)
+        if (!prev || prev.quantity === item.quantity) return null
+        return { itemId: item.id, newQuantity: item.quantity, reason: "auditoría física" }
+      })
+      .filter((x): x is { itemId: string; newQuantity: number; reason: string } => x !== null)
+
+    const workshopId = ensureActiveWorkshop()
+    if (!workshopId) return
+
+    const persisted = await applyAuditAdjustments(
+      organizationId,
+      workshopId,
+      items,
+      adjustments,
+      userId
+    )
+    setItems(persisted)
     const fecha = new Date().toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short" })
-    const entry = `Ajuste por Auditoría Física - ${fecha} - Responsable: José Ramírez`
+    const entry = `Ajuste por Auditoría Física - ${fecha}`
     setAuditLog((prev) => [entry, ...prev].slice(0, 30))
     setInventoryToast(tParams("inventory.reconciledToast", { count: adjustedCount }))
   }
@@ -913,6 +926,11 @@ export function InventoryView({ branchId, userRole }: { branchId: string; userRo
     <div className="p-3 sm:p-4 lg:p-6 space-y-5 sm:space-y-6 max-w-[100vw] overflow-x-hidden">
       {/* Header */}
       <div className="space-y-3">
+        {readOnlyConsulta && (
+          <div className="rounded-lg border border-sky-500/30 bg-sky-50/80 dark:bg-sky-950/25 px-4 py-3 text-sm text-sky-950 dark:text-sky-100">
+            <strong>Modo consulta.</strong> Puede revisar el inventario de la sede; los ajustes de stock y altas de producto las realiza el equipo operativo del taller.
+          </div>
+        )}
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div>
             <h2 className="text-xl font-bold text-foreground">{t("inventory.title")}</h2>
@@ -930,7 +948,12 @@ export function InventoryView({ branchId, userRole }: { branchId: string; userRo
                 </Button>
               )}
               {canAddProduct && (
-                <Button variant="outline" className="border-border" onClick={() => setNewModalOpen(true)}>
+                <Button
+                  variant="outline"
+                  className="border-border"
+                  disabled={!activeWorkshopId}
+                  onClick={openNewProductModal}
+                >
                   <Plus className="w-4 h-4 mr-2 shrink-0" />
                   {t("inventory.newProduct")}
                 </Button>
@@ -938,35 +961,6 @@ export function InventoryView({ branchId, userRole }: { branchId: string; userRo
             </div>
           )}
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="border-border"
-            disabled={filtered.length === 0}
-            onClick={() => printInventoryReport(filtered, workshopLabel)}
-          >
-            <Printer className="w-4 h-4 mr-2 shrink-0" />
-            {t("inventory.printReport")}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="border-border"
-            disabled={filtered.length === 0}
-            onClick={() => printPhysicalCountSheet(filtered, workshopLabel)}
-          >
-            <Printer className="w-4 h-4 mr-2 shrink-0" />
-            {t("inventory.printCountSheet")}
-          </Button>
-        </div>
-        <p className="text-[11px] text-muted-foreground max-w-3xl">
-          <strong className="font-medium text-foreground">{t("inventory.reportLabel")}</strong> {t("inventory.reportHint")}
-          {" "}
-          <strong className="font-medium text-foreground">{t("inventory.countLabel")}</strong> {t("inventory.countHint")}
-        </p>
       </div>
 
       <InventoryKPIs items={items} />
@@ -1051,7 +1045,7 @@ export function InventoryView({ branchId, userRole }: { branchId: string; userRo
             </thead>
             <tbody>
               {filtered.map((item, i) => {
-                const status = getStatus(item)
+                const status = getInventoryStockStatus(item.quantity, item.minStock)
                 const cfg = STATUS_CONFIG[status]
                 const StatusIcon = cfg.icon
                 return (
@@ -1149,7 +1143,7 @@ export function InventoryView({ branchId, userRole }: { branchId: string; userRo
       <div className="flex items-center gap-2 text-xs text-muted-foreground flex-wrap">
         <div className="w-2 h-2 rounded-full bg-primary" />
         <span>
-          Sesión: <strong className="text-foreground">{workshopLabel}</strong> · Rol <strong className="text-foreground capitalize">{userRole.replace("_", " ").toLowerCase()}</strong>
+          Sesión: <strong className="text-foreground">{activeWorkshopLabel}</strong> · Rol <strong className="text-foreground capitalize">{userRole.replace("_", " ").toLowerCase()}</strong>
         </span>
         {!canDeleteProduct && (
           <span className="text-muted-foreground">— eliminar productos requiere dueño de red (candado en fila).</span>
@@ -1157,9 +1151,11 @@ export function InventoryView({ branchId, userRole }: { branchId: string; userRo
       </div>
 
       {editItem && <EditModal item={editItem} onSave={saveEdit} onClose={() => setEditItem(null)} />}
-      {newModalOpen && (
+      {newModalOpen && activeWorkshopId && (
         <NewProductModal
-          onCreate={item => setItems(prev => [...prev, item])}
+          workshopId={activeWorkshopId}
+          workshopLabel={activeWorkshopLabel}
+          onCreate={createProduct}
           onClose={() => setNewModalOpen(false)}
         />
       )}
@@ -1170,7 +1166,6 @@ export function InventoryView({ branchId, userRole }: { branchId: string; userRo
         onClose={() => setAuditOpen(false)}
         onComplete={handleAuditComplete}
         userRole={auditPersona}
-        workshopLabel={workshopLabel}
       />
 
       {inventoryToast && (
